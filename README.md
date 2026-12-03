@@ -326,13 +326,22 @@ python manage.py seed_families
 
 ### Tehdit kaynaklarını otomatik güncellemek (internet gerekir)
 
-Üç kaynak adresinden otomatik güncellenir:
+Yedi kaynak adresinden otomatik güncellenir:
 
 | Kaynak | İçerik |
 | --- | --- |
 | Resmî Kumar Alan Adı Havuzu | Polonya Maliye Bakanlığı yasa dışı kumar sicili (`/api/Register`, XML) |
 | USOM Zararlı Bağlantılar | Siber Güvenlik Başkanlığı'nın herkese açık API'si; son 30 gün, kritiklik 1-4 |
-| UT1 Kara Listeleri | Toulouse Capitole Üniversitesi; kumar, uyuşturucu, oltalama, zararlı yazılım (kayıt bazlı kategori). Yetişkin listesi milyonlarca kayıt olduğu için alınmaz |
+| UT1 Kara Listeleri | Toulouse Capitole Üniversitesi; kumar, uyuşturucu, oltalama, zararlı yazılım (kayıt bazlı kategori). UT1'in yetişkin arşivi milyonlarca kayıt olduğu için alınmaz |
+| Block List Project (yetişkin içerik) | ~950 bin yetişkin site, düz liste. Lisans: Unlicense |
+| OISD NSFW | ~430 bin yetişkin site, her gün güncellenir. Lisans: GPL-3.0 |
+| HaGeZi NSFW | ~100 bin yetişkin site, elle denetlenir. Lisans: GPL-3.0 |
+| StevenBlack Hosts (yetişkin içerik) | ~77 bin yetişkin site, hosts (`0.0.0.0 alan-adi.com`) biçimi. Lisans: MIT |
+
+Dört yetişkin içerik listesi birlikte ~1,13 milyon tekil alan adı verir (Aralık 2026).
+Listeler depoya kopyalanmaz, ilk güncellemede indirilir (~45 MB). Bellekte tutulan
+eşleme için sunucu süreci yaklaşık 300-500 MB RAM kullanır (ilk yükleme ~1 sn); DNS kararı listeler
+yüklendikten sonra sorgu başına birkaç milisaniyedir.
 
 **Her gün otomatik:** Sunucu çalışırken arka planda saatte bir uyanan bir görev
 (`shield/scheduler.py`), son başarılı güncellemesinin üzerinden 24 saat geçen

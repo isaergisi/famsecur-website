@@ -3,8 +3,8 @@
 Desteklenen adresler:
 - USOM / Siber Güvenlik Başkanlığı (usom.gov.tr, siberguvenlik.gov.tr): resmî
   API'den kaynağın kategorisine uyan kayıtlar alınır, eski kayıtlara eklenir.
-- Diğer her adres: düz metin liste (satır başına bir alan adı, hosts dosyası
-  biçimi veya URL) ya da XML sicil (ör. Polonya Maliye Bakanlığı kumar sicili,
+- Diğer her adres: düz metin liste (satır başına bir alan adı, "0.0.0.0 alan-adi.com"
+  biçiminde hosts dosyası veya URL) ya da XML sicil (ör. Polonya Maliye Bakanlığı kumar sicili,
   <AdresDomeny> etiketleri). Gelen liste eskisinin yerine geçer.
 
 Çekme başarısız olursa eski liste olduğu gibi korunur, hata kaynağa yazılır.
@@ -31,7 +31,8 @@ USOM_HOSTS = {"usom.gov.tr", "www.usom.gov.tr", "siberguvenlik.gov.tr", "www.sib
 USOM_CODES = {"phishing": {"PH", "BP"}, "malware": {"MD", "MU", "MC"}}
 DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 # UT1 (Toulouse Capitole Üniversitesi) kara listeleri: kategori başına tar.gz, içinde "<kategori>/domains".
-# Yetişkin listesi milyonlarca kayıt içerdiği için alınmaz; yetişkin içerik sinyal ve yapay zekâ katmanıyla yakalanır.
+# UT1'in yetişkin arşivi milyonlarca kayıt içerdiği için burada alınmaz (bellekte tek başına gigabaytlarca yer tutar). Yetişkin içerik
+# kategorisi daha derli toplu açık listelerden beslenir (bkz. shield/default_sources.py).
 UT1_HOSTS = {"dsi.ut-capitole.fr", "dsi.univ-tlse1.fr"}
 UT1_DOWNLOAD = "https://dsi.ut-capitole.fr/blacklists/download/{name}.tar.gz"
 UT1_CATEGORIES = {"gambling": "gambling", "drogue": "drugs", "phishing": "phishing", "malware": "malware"}
@@ -107,19 +108,33 @@ def fetch_usom(category: str, days: int = 30, max_criticality: int = 4, timeout:
 
 
 def parse_list(text: str) -> set[str]:
-    """Düz metin, hosts dosyası veya XML sicilden alan adlarını çıkarır."""
+    """Düz metin, hosts dosyası ("0.0.0.0 alan-adi.com") veya XML sicilden alan adlarını çıkarır.
+
+    Yetişkin içerik listeleri bir milyona yakın satır içerdiğinden yalın alan adı satırları URL
+    ayrıştırıcısına sokulmadan işlenir; yalnızca "/" veya ":" içeren değerler URL olarak çözülür.
+    """
     xml_domains = XML_DOMAIN_RE.findall(text)
-    candidates = xml_domains or [
-        line.split("#", 1)[0].split()[-1]
-        for line in text.splitlines()
-        if line.split("#", 1)[0].split() and not line.lstrip().startswith(("!", ";"))
-    ]
+    if xml_domains:
+        candidates = xml_domains
+    else:
+        candidates = []
+        for line in text.splitlines():
+            if line.lstrip().startswith(("!", ";")):
+                continue
+            parts = line.split("#", 1)[0].split()
+            if parts:
+                # hosts satırında alan adı son sütundadır; yalın listede tek sütun vardır.
+                candidates.append(parts[-1])
     domains = set()
+    match = DOMAIN_RE.match
     for value in candidates:
-        domain = hostname(value)
+        if "/" in value or ":" in value:
+            domain = hostname(value)
+        else:
+            domain = value.strip().lower().rstrip(".")
         if domain.startswith("*."):
             domain = domain[2:]
-        if DOMAIN_RE.match(domain):
+        if match(domain):
             domains.add(domain)
     return domains
 

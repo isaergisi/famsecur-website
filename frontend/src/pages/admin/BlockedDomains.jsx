@@ -76,7 +76,7 @@ export function BlockedDomainsBrowser({ path = "/admin/blocked-domains/" }) {
         <p className="muted small">
           {data.count === 0
             ? "Sonuç bulunamadı."
-            : `Toplam ${data.count.toLocaleString("tr-TR")} kayıt · ${start.toLocaleString("tr-TR")}–${Math.min(start + rows.length - 1, data.count).toLocaleString("tr-TR")} arası gösteriliyor`}
+            : `Toplam ${data.count.toLocaleString("tr-TR")} benzersiz alan adı · ${start.toLocaleString("tr-TR")}–${Math.min(start + rows.length - 1, data.count).toLocaleString("tr-TR")} arası gösteriliyor`}
         </p>
       )}
       {loading && !data && <Spinner />}
@@ -86,7 +86,7 @@ export function BlockedDomainsBrowser({ path = "/admin/blocked-domains/" }) {
             <thead><tr><th>#</th><th>Alan adı</th><th>Kategori</th><th>Kaynak</th></tr></thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={`${r.source}-${r.domain}`}>
+                <tr key={r.domain}>
                   <td className="muted small">{(start + i).toLocaleString("tr-TR")}</td>
                   <td><code>{r.domain}</code></td>
                   <td><span className="tag">{r.category_label}</span></td>

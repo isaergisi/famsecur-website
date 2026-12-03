@@ -1,3 +1,5 @@
+import time
+
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -5,6 +7,7 @@ from django.db import models
 from .classifier import ALL_CATEGORIES, CATEGORY_LABELS
 
 CATEGORY_CHOICES = [(key, label) for key, label in CATEGORY_LABELS.items()]
+_CATEGORY_KEYS = {key: key for key in CATEGORY_LABELS}
 # Olaylarda kategoriye ek olarak ailenin kendi engel listesi de görünebilir.
 MANUAL_CATEGORY = "manual"
 EVENT_CATEGORY_CHOICES = CATEGORY_CHOICES + [(MANUAL_CATEGORY, "Engel listeniz")]
@@ -215,35 +218,83 @@ class ThreatSource(models.Model):
 
     def domain_entries(self) -> list[tuple[str, str]]:
         """(alan adı, kategori) çiftleri. Satırda kategori yazmıyorsa kaynağın kategorisi geçerlidir."""
+        default = self.category
         entries = []
-        for line in self.domains.splitlines():
-            parts = line.strip().lower().split()
+        for line in self.domains.lower().splitlines():
+            parts = line.split()
             if not parts:
                 continue
-            category = parts[1] if len(parts) > 1 and parts[1] in CATEGORY_LABELS else self.category
+            # Kategori metni sözlükteki tek kopyayla değiştirilir; milyonlarca satırda bellek tasarrufu sağlar.
+            category = _CATEGORY_KEYS.get(parts[1], default) if len(parts) > 1 else default
             entries.append((parts[0], category))
         return entries
 
     def domain_list(self) -> list[str]:
         return [domain for domain, _ in self.domain_entries()]
 
+    # Kaynak kimliği → (updated_at, kayıtlar). Yetişkin içerik listeleri gibi yüz binlerce satırlık
+    # kaynaklar her istekte yeniden ayrıştırılmasın diye kaynak değişmedikçe bellekten okunur.
+    _entries_cache: dict = {}
     _map_cache: tuple = (None, {})
+    # Değişiklik denetimi en çok bu sıklıkta yapılır. SQLite'ta (id, updated_at) sorgusu bile büyük "domains"
+    # metninin üzerinden geçtiği için her DNS sorgusunda çalıştırılmaz. Bu süreçteki kayıt ve silmeler
+    # denetimi hemen yeniler; başka süreçteki güncellemeler (refresh_sources komutu) en geç bu sürede görünür.
+    MAP_CHECK_SECONDS = 5
+    _map_checked_at: float = 0.0
+
+    @classmethod
+    def expire_map_check(cls, **kwargs) -> None:
+        """Bir sonraki active_domain_map çağrısı değişiklik denetimini hemen yapsın."""
+        cls._map_checked_at = 0.0
+
+    def cached_entries(self) -> list[tuple[str, str]]:
+        """domain_entries() sonucunu kaynak güncellenene kadar önbellekte tutar. Örnek "domains" alanı
+        ertelenmiş (defer) olarak yüklendiyse metin yalnızca önbellekte yoksa veritabanından okunur."""
+        hit = ThreatSource._entries_cache.get(self.pk)
+        if hit is not None and hit[0] == self.updated_at:
+            return hit[1]
+        entries = self.domain_entries()
+        if self.pk is not None:
+            ThreatSource._entries_cache[self.pk] = (self.updated_at, entries)
+        return entries
+
+    def domain_count(self) -> int:
+        return len(self.cached_entries())
+
+    @classmethod
+    def active_sources_with_entries(cls) -> list[tuple["ThreatSource", list[tuple[str, str]]]]:
+        """Aktif kaynaklar ve kayıtları (ada göre sıralı)."""
+        return [(source, source.cached_entries()) for source in cls.objects.filter(is_active=True).defer("domains")]
 
     @classmethod
     def active_domain_map(cls) -> dict[str, str]:
-        """Aktif kaynaklardaki alan adı → kategori. Yüz binlerce kayıt olabileceği için kaynaklar
+        """Aktif kaynaklardaki alan adı → kategori. Bir milyonu aşan kayıt olabileceği için kaynaklar
         değişmedikçe (sayı veya son güncelleme zamanı) önbellekten döner."""
+        now = time.monotonic()
+        if cls._map_cache[0] is not None and now - cls._map_checked_at < cls.MAP_CHECK_SECONDS:
+            return cls._map_cache[1]
+        cls._map_checked_at = now
         active = cls.objects.filter(is_active=True)
         key = tuple(active.order_by("id").values_list("id", "updated_at"))
         cached_key, cached_map = cls._map_cache
         if cached_key == key:
             return cached_map
+        # Silinen veya pasifleşen kaynakların kayıtları bellekten atılır.
+        active_ids = {pk for pk, _ in key}
+        for pk in list(cls._entries_cache):
+            if pk not in active_ids:
+                cls._entries_cache.pop(pk, None)
         mapping: dict[str, str] = {}
-        for source in active:
-            for domain, category in source.domain_entries():
+        for source in active.defer("domains"):
+            for domain, category in source.cached_entries():
                 mapping.setdefault(domain, category)
         cls._map_cache = (key, mapping)
         return mapping
+
+
+# Kaydetme ve silme (toplu silme dahil) sonrası karar motoru yeni listeyi hemen kullanır.
+models.signals.post_save.connect(ThreatSource.expire_map_check, sender=ThreatSource, dispatch_uid="threat_source_saved")
+models.signals.post_delete.connect(ThreatSource.expire_map_check, sender=ThreatSource, dispatch_uid="threat_source_deleted")
 
 
 class ConsentRecord(models.Model):
