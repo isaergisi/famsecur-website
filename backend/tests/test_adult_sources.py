@@ -44,13 +44,17 @@ class AdultSourceTests(BaseAPITest):
 
         self.login_as("admin@example.com")
         data = self.client.get("/api/admin/blocked-domains/", {"category": "adult"}).data
-        # Kaynaklar ada göre sıralı: önce OISD, sonra StevenBlack; aynı alan adı her kaynağında görünür.
-        self.assertEqual(data["count"], 4)
-        self.assertEqual([(r["domain"], r["source"]) for r in data["results"]], [
-            ("ucuncu.example", "OISD NSFW"), ("yetiskin-ornek.example", "OISD NSFW"),
-            ("www.ikinci-ornek.example", "StevenBlack Hosts (yetişkin içerik)"),
-            ("yetiskin-ornek.example", "StevenBlack Hosts (yetişkin içerik)"),
+        # Aynı alan adı tek satırdır, geldiği tüm kaynaklar korunur.
+        self.assertEqual(data["count"], 3)
+        self.assertEqual([(r["domain"], r["sources"]) for r in data["results"]], [
+            ("ucuncu.example", ["OISD NSFW"]),
+            ("www.ikinci-ornek.example", ["StevenBlack Hosts (yetişkin içerik)"]),
+            ("yetiskin-ornek.example", ["OISD NSFW", "StevenBlack Hosts (yetişkin içerik)"]),
         ])
+        source_filter = {"category": "adult", "source": "StevenBlack Hosts (yetişkin içerik)"}
+        self.assertEqual(self.client.get("/api/admin/blocked-domains/", source_filter).data["count"], 2)
+        summary = self.client.get("/api/threat-sources/summary/").data
+        self.assertEqual(summary["source_total"] - summary["unique_domains"], 1)
         counts = {s["name"]: s["count"] for s in data["sources"]}
         self.assertEqual(counts["OISD NSFW"], 2)
 
@@ -61,12 +65,3 @@ class AdultSourceTests(BaseAPITest):
         with mock.patch("shield.fetchers._get", return_value=HOSTS.encode()):
             self.assertNotIn("domains", self.client.post(f"/api/threat-sources/{source.id}/refresh/").data)
         self.assertIn("yetiskin-ornek.example", self.client.get(f"/api/threat-sources/{source.id}/").data["domains"])
-
-    def test_blocked_domains_pagination_spans_sources(self):
-        from shield.views import _ChainedRows
-
-        rows = _ChainedRows([("A", [("a1", "adult"), ("a2", "adult")]), ("B", [("b1", "adult")]), ("C", [("c1", "drugs")])])
-        self.assertEqual(len(rows), 4)
-        self.assertEqual(rows[1:3], [("a2", "adult", "A"), ("b1", "adult", "B")])
-        self.assertEqual(rows[3:50], [("c1", "drugs", "C")])
-        self.assertEqual(rows[10:20], [])

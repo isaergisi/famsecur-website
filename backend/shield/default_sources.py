@@ -5,20 +5,15 @@ fetchers.parse_list hem yalın alan adı hem de hosts ("0.0.0.0 alan-adi.com") b
 Alan adları depoya kopyalanmaz, kurulumda kaynak adresinden indirilir (python manage.py refresh_sources
 veya sunucu açıldıktan bir dakika sonra arka plandaki günlük güncelleme).
 
-Aralık 2026 ölçümü: dört liste toplam ~1,13 milyon tekil alan adı; reddit, x/twitter, tumblr, imgur,
-discord, youtube, blogspot gibi genel siteler hiçbirinde ana alan adı olarak yer almıyor.
+Aralık 2026 ölçümü: üç liste tekilleştirilince ~520 bin benzersiz alan adı (~74 bini birden fazla
+listede). reddit, x/twitter, tumblr, imgur, discord, youtube, blogspot gibi genel siteler hiçbirinde ana
+alan adı olarak yer almıyor. Block List Project'in ~950 binlik listesi bilinçli olarak eklenmedi:
+Temmuz 2026'dan beri güncellenmiyor ve getirdiği ~600 bin ek kaydı başka hiçbir liste doğrulamıyor.
 
 Migration 0009 bu listenin o anki kopyasını içerir; burada yapılan değişiklik yeni bir migration gerektirir.
 """
 
 ADULT_SOURCES = [
-    {
-        "name": "Block List Project (yetişkin içerik)",
-        "category": "adult",
-        "description": "Block List Project'in yetişkin içerik listesi; yaklaşık 950 bin alan adıyla en kapsamlı açık "
-                       "liste. Lisans: Unlicense (kamu malı).",
-        "source_url": "https://raw.githubusercontent.com/blocklistproject/Lists/master/alt-version/porn-nl.txt",
-    },
     {
         "name": "HaGeZi NSFW",
         "category": "adult",

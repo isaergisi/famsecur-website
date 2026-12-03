@@ -8,6 +8,7 @@ import { BlockedDomainsBrowser } from "../admin/BlockedDomains";
 
 // Koruma listelerindeki önemli gelişmeler. Yeni kaynak veya özellik eklendikçe başa yeni satır eklenir.
 const MILESTONES = [
+  { date: "2026-12-03", title: "Yetişkin içerik listeleri eklendi", text: "OISD, HaGeZi ve StevenBlack'in açık yetişkin içerik listeleri korumaya katıldı; aynı site birden fazla listede olsa da bir kez sayılır." },
   { date: "2026-11-19", title: "UT1 Kara Listeleri eklendi", text: "Toulouse Capitole Üniversitesi'nin kumar, uyuşturucu, oltalama ve zararlı yazılım listeleri korumaya katıldı." },
   { date: "2026-11-19", title: "Listeler her gün güncelleniyor", text: "Listeler her gün, yayımlandıkları adreslerden otomatik olarak yenileniyor; her güncelleme bu sayfada tarihiyle görünür." },
   { date: "2026-11-19", title: "USOM resmî API'ye bağlandı", text: "T.C. Siber Güvenlik Başkanlığı'nın yayımladığı oltalama bağlantıları doğrudan alınıyor." },
@@ -46,7 +47,9 @@ function Updates({ sources }) {
 export default function ProtectionLists() {
   const { data, error, loading } = useFetch("/threat-sources/");
   const sources = asList(data);
-  const total = sources.reduce((sum, s) => sum + (s.domain_count || 0), 0);
+  const { data: summary } = useFetch("/threat-sources/summary/");
+  // Birden fazla listede geçen alan adı bir kez sayılır.
+  const total = summary?.unique_domains ?? sources.reduce((sum, s) => sum + (s.domain_count || 0), 0);
 
   return (
     <>
@@ -58,7 +61,7 @@ export default function ProtectionLists() {
       <Alert>{error?.message}</Alert>
       {sources.length > 0 && (
         <>
-          <p className="muted small">Toplam {total.toLocaleString("tr-TR")} alan adı, {sources.length} kaynaktan.</p>
+          <p className="muted small">Toplam {total.toLocaleString("tr-TR")} benzersiz alan adı, {sources.length} kaynaktan.</p>
           <div className="source-cards">
             {sources.map((s) => (
               <div className="card" key={s.id}>

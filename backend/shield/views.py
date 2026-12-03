@@ -1,5 +1,4 @@
 from datetime import timedelta
-from functools import lru_cache
 
 from django.db.models import Count
 from django.db.models.functions import TruncDate
@@ -388,6 +387,19 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
         data["detail"] = f"{count} alan adı alındı."
         return Response(data)
 
+    @extend_schema(
+        summary="Engel listesi özeti",
+        description="Tüm aktif kaynaklar ve resmî havuz tekilleştirildikten sonraki benzersiz alan adı sayısı.",
+        responses={200: inline_serializer("EngelListesiOzeti", {
+            "unique_domains": serializers.IntegerField(),
+            "source_total": serializers.IntegerField(),
+        })},
+    )
+    @action(detail=False, methods=["get"])
+    def summary(self, request):
+        rows, sources = blocked_domain_rows()
+        return Response({"unique_domains": len(rows), "source_total": sum(s["count"] for s in sources)})
+
     def get_queryset(self):
         qs = ThreatSource.objects.all()
         if self.action == "list":
@@ -447,7 +459,8 @@ class BlockedDomainPagination(PageNumberPagination):
     summary="Engellenen alan adları",
     description=(
         "Karar motorunun doğrudan engellediği tüm liste kayıtları: resmî kumar alan adı havuzu ve aktif "
-        "tehdit kaynakları. `?search=` alan adında arar, `?category=` ve `?source=` (kaynak adı) filtreler. "
+        "tehdit kaynakları. Birden fazla kaynakta geçen alan adı tek satırdır; `sources` hangi kaynaklardan "
+        "geldiğini gösterir. `?search=` alan adında arar, `?category=` ve `?source=` (kaynak adı) filtreler. "
         "Sayfa başına 50 kayıt."
     ),
     parameters=[
@@ -470,85 +483,68 @@ class BlockedDomainsView(APIView):
 
     permission_classes = [IsAdminRole]
 
-    @staticmethod
-    def _groups():
-        """(kaynak adı, [(alan adı, kategori), ...]) grupları. Kayıtlar kaynak değişmedikçe bellekten gelir."""
-        groups = []
-        official = ThreatSource.objects.filter(name=OFFICIAL_SOURCE_NAME).first()
-        if official is None or uses_file_feed(official):
-            groups.append((OFFICIAL_SOURCE_NAME, _official_file_entries()))
-        for source, entries in ThreatSource.active_sources_with_entries():
-            groups.append((source.name, entries))
-        return groups
-
     def get(self, request):
-        groups = self._groups()
-        sources = {}
-        for name, entries in groups:
-            sources[name] = sources.get(name, 0) + len(entries)
-
+        rows, sources = blocked_domain_rows()
         params = request.query_params
         search = params.get("search", "").strip().lower()
         category = params.get("category")
         source_name = params.get("source")
-        selected = []
-        for name, entries in groups:
-            if source_name and name != source_name:
-                continue
-            if search and category:
-                entries = [e for e in entries if e[1] == category and search in e[0]]
-            elif search:
-                entries = [e for e in entries if search in e[0]]
-            elif category:
-                entries = [e for e in entries if e[1] == category]
-            if entries:
-                selected.append((name, entries))
+        if search or category or source_name:
+            rows = [
+                r for r in rows
+                if (not search or search in r[0]) and (not category or r[1] == category)
+                and (not source_name or source_name in r[2])
+            ]
 
         paginator = BlockedDomainPagination()
-        page = paginator.paginate_queryset(_ChainedRows(selected), request, view=self)
+        page = paginator.paginate_queryset(rows, request, view=self)
         response = paginator.get_paginated_response([
-            {"domain": d, "category": c, "category_label": CATEGORY_LABELS.get(c, c), "source": s}
+            {"domain": d, "category": c, "category_label": CATEGORY_LABELS.get(c, c), "source": ", ".join(s), "sources": list(s)}
             for d, c, s in page
         ])
         response.data["page_size"] = paginator.page_size
-        response.data["sources"] = [{"name": n, "count": c} for n, c in sorted(sources.items())]
+        response.data["sources"] = sources
         return response
 
 
-@lru_cache(maxsize=1)
-def _official_file_entries_for(domains: frozenset) -> list[tuple[str, str]]:
-    return [(d, "gambling") for d in sorted(domains)]
+_rows_cache: tuple = (None, [], [])
 
 
-def _official_file_entries() -> list[tuple[str, str]]:
-    return _official_file_entries_for(official_gambling_domains())
+def blocked_domain_rows() -> tuple[list[tuple[str, str, tuple[str, ...]]], list[dict]]:
+    """Tekilleştirilmiş engel listesi: (alan adı, kategori, kaynak adları) satırları alan adına göre sıralı,
+    ve kaynak başına kayıt sayıları. Birden fazla listede geçen alan adı tek satırdır, tüm kaynakları korunur;
+    kategori ada göre ilk kaynaktan gelir (karar motoruyla aynı). Kaynaklar değişmedikçe bellekten döner."""
+    global _rows_cache
+    groups = []
+    official = ThreatSource.objects.filter(name=OFFICIAL_SOURCE_NAME).first()
+    if official is None or uses_file_feed(official):
+        groups.append((OFFICIAL_SOURCE_NAME, None, official_gambling_domains()))
+    for source, entries in ThreatSource.active_sources_with_entries():
+        groups.append((source.name, source.updated_at, entries))
+    key = tuple((name, updated, len(entries)) for name, updated, entries in groups)
+    if _rows_cache[0] == key:
+        return _rows_cache[1], _rows_cache[2]
 
-
-class _ChainedRows:
-    """Kaynak gruplarını tek liste gibi gösterir: sayfalama yalnızca istenen dilimi üretir, bir milyonu
-    aşan kayıt her istekte yeni bir listeye kopyalanmaz."""
-
-    def __init__(self, groups):
-        self.groups = groups
-        self.total = sum(len(entries) for _, entries in groups)
-
-    def __len__(self):
-        return self.total
-
-    def __getitem__(self, index):
-        if not isinstance(index, slice):
-            raise TypeError("Yalnızca dilim desteklenir.")
-        start, stop, _ = index.indices(self.total)
-        rows = []
-        offset = 0
-        for name, entries in self.groups:
-            end = offset + len(entries)
-            if stop <= offset:
-                break
-            if start < end:
-                rows.extend((d, c, name) for d, c in entries[max(start - offset, 0):stop - offset])
-            offset = end
-        return rows
+    merged: dict[str, tuple[str, tuple[str, ...]]] = {}
+    shared: dict[tuple[str, ...], tuple[str, ...]] = {}  # aynı kaynak birleşimi tek demet nesnesini paylaşır
+    for name, _, entries in groups:
+        if isinstance(entries, frozenset):  # resmî havuz dosyası: yalnızca alan adları
+            entries = [(d, "gambling") for d in entries]
+        for domain, category in entries:
+            hit = merged.get(domain)
+            if hit is None:
+                names = (name,)
+                merged[domain] = (category, shared.setdefault(names, names))
+            elif name not in hit[1]:
+                names = hit[1] + (name,)
+                merged[domain] = (hit[0], shared.setdefault(names, names))
+    rows = [(domain, category, names) for domain, (category, names) in sorted(merged.items())]
+    counts: dict[str, int] = {}
+    for name, _, entries in groups:
+        counts[name] = counts.get(name, 0) + len(entries)
+    sources = [{"name": n, "count": c} for n, c in sorted(counts.items())]
+    _rows_cache = (key, rows, sources)
+    return rows, sources
 
 
 @extend_schema(

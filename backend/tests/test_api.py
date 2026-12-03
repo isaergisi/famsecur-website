@@ -251,7 +251,7 @@ class PublicAndAdminTests(BaseAPITest):
         self.assertEqual(data["count"], 1)
         self.assertEqual(data["results"][0], {
             "domain": "sahte-banka-giris.com", "category": "phishing",
-            "category_label": data["results"][0]["category_label"], "source": "Test USOM",
+            "category_label": data["results"][0]["category_label"], "source": "Test USOM", "sources": ["Test USOM"],
         })
         data = self.client.get("/api/admin/blocked-domains/", {"category": "phishing", "source": "Test USOM"}).data
         self.assertEqual(data["count"], 1)

@@ -104,10 +104,11 @@ const CATEGORIES = [
 ];
 const EXAMPLES = ["casino777.xyz", "bet2x.com", "e-devlet-giris-dogrula.com", "eba.gov.tr", "better.com"];
 
-// Kaynaklardaki toplam alan adı sayısı, binlik aşağı yuvarlanır (ör. 61.523 → "61.000+").
-function listSummary(sources) {
+// Kaynaklardaki benzersiz alan adı sayısı (birden fazla listede geçen tek sayılır), binlik aşağı yuvarlanır
+// (ör. 61.523 → "61.000+"). Özet henüz gelmediyse kaynak sayılarının toplamı kullanılır.
+function listSummary(sources, summary) {
   const list = asList(sources);
-  const total = list.reduce((sum, s) => sum + (s.domain_count || 0), 0);
+  const total = summary?.unique_domains ?? list.reduce((sum, s) => sum + (s.domain_count || 0), 0);
   if (total === 0) return null;
   const dates = list.map((s) => s.last_fetched_at).filter(Boolean).sort();
   return {
@@ -233,7 +234,8 @@ function LiveDemo() {
 export default function Home() {
   usePageTitle(null);
   const { data: sources } = useFetch("/threat-sources/");
-  const lists = listSummary(sources);
+  const { data: summary } = useFetch("/threat-sources/summary/");
+  const lists = listSummary(sources, summary);
   return (
     <>
       <section className="hero">

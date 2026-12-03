@@ -3,13 +3,6 @@ from django.db import migrations
 # shield/default_sources.py'deki listenin bu migration anındaki kopyası (migration'lar uygulama koduna bağlı olmamalı).
 ADULT_SOURCES = [
     {
-        "name": "Block List Project (yetişkin içerik)",
-        "category": "adult",
-        "description": "Block List Project'in yetişkin içerik listesi; yaklaşık 950 bin alan adıyla en kapsamlı açık "
-                       "liste. Lisans: Unlicense (kamu malı).",
-        "source_url": "https://raw.githubusercontent.com/blocklistproject/Lists/master/alt-version/porn-nl.txt",
-    },
-    {
         "name": "HaGeZi NSFW",
         "category": "adult",
         "description": "HaGeZi DNS engel listelerinin yetişkin içerik alt listesi (~100 bin alan adı); yanlış "
