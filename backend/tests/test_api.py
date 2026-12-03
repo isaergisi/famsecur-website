@@ -19,6 +19,7 @@ REQUIRED_CONSENTS = {
 class BaseAPITest(APITestCase):
     def setUp(self):
         cache.clear()
+        ThreatSource.expire_map_check()  # önceki testin geri alınan kaynakları önbellekte kalmasın
 
     def register(self, email="veli@example.com", password="Guclu.Sifre123", **extra):
         payload = {"email": email, "password": password, "first_name": "Veli", **REQUIRED_CONSENTS, **extra}

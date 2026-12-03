@@ -206,7 +206,7 @@ class ThreatSourceSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "updated_at", "last_fetched_at", "last_fetch_count", "last_fetch_error"]
 
     def get_domain_count(self, obj) -> int:
-        count = len(obj.domain_list())
+        count = obj.domain_count()
         if obj.name == OFFICIAL_SOURCE_NAME and not obj.domains.strip():
             # Resmî havuzun alan adları veritabanında değil, sürümlenmiş dosyada tutulur.
             count += len(official_gambling_domains())
@@ -234,9 +234,10 @@ class ThreatSourceSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         user = self.context["request"].user
-        if not (user.is_authenticated and user.is_admin) or self.context.get("view_action") == "list":
-            # Alan adı listesi yalnızca yöneticilere ve tek kayıt isteğinde gösterilir; on binlerce satırlık
-            # listeler kaynak listesini ağırlaştırmasın (hepsi "Engellenen alan adları" sayfasında görünür).
+        if not (user.is_authenticated and user.is_admin) or self.context.get("view_action") != "retrieve":
+            # Alan adı listesi yalnızca yöneticilere ve tek kayıt isteğinde (GET /threat-sources/<id>/) gösterilir.
+            # Yetişkin içerik listeleri yüz binlerce satır olduğundan liste, kaydetme ve "Şimdi güncelle"
+            # yanıtlarına eklenmez (hepsi "Engellenen alan adları" sayfasında görünür).
             data.pop("domains")
         if not (user.is_authenticated and user.is_admin):
             # Teknik hata ayrıntıları yalnızca yöneticiye gösterilir.

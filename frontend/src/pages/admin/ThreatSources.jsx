@@ -48,7 +48,7 @@ function SourceForm({ initial, onClose, onSaved }) {
         <Field label="Kaynak adresi" error={errors.source_url}><input value={form.source_url} onChange={set("source_url")} placeholder="https://" /></Field>
         <label className="switch"><input type="checkbox" checked={form.is_active} onChange={set("is_active")} /><span>Kaynak aktif</span></label>
         <label className="switch"><input type="checkbox" checked={form.auto_update} onChange={set("auto_update")} /><span>Kaynak adresinden otomatik güncelle</span></label>
-        <p className="muted small">USOM adresleri resmî API'den, UT1 adresleri kategori arşivlerinden, diğer adresler düz metin liste veya XML sicil olarak okunur. Çekme başarısız olursa eski liste korunur.</p>
+        <p className="muted small">USOM adresleri resmî API'den, UT1 adresleri kategori arşivlerinden, diğer adresler düz metin liste (hosts biçimi dahil) veya XML sicil olarak okunur. Çekme başarısız olursa eski liste korunur.</p>
         <div className="modal-actions">
           <button type="button" className="btn btn-ghost" onClick={onClose}>Vazgeç</button>
           <button className="btn btn-primary">Kaydet</button>

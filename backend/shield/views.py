@@ -1,4 +1,5 @@
 from datetime import timedelta
+from functools import lru_cache
 
 from django.db.models import Count
 from django.db.models.functions import TruncDate
@@ -389,6 +390,8 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = ThreatSource.objects.all()
+        if self.action == "list":
+            qs = qs.defer("domains")  # sayım önbellekten gelir; büyük metin yalnızca gerekirse okunur
         user = self.request.user
         if not (user.is_authenticated and user.is_admin):
             qs = qs.filter(is_active=True)
@@ -468,32 +471,41 @@ class BlockedDomainsView(APIView):
     permission_classes = [IsAdminRole]
 
     @staticmethod
-    def _rows():
-        rows = []
+    def _groups():
+        """(kaynak adı, [(alan adı, kategori), ...]) grupları. Kayıtlar kaynak değişmedikçe bellekten gelir."""
+        groups = []
         official = ThreatSource.objects.filter(name=OFFICIAL_SOURCE_NAME).first()
         if official is None or uses_file_feed(official):
-            rows = [(d, "gambling", OFFICIAL_SOURCE_NAME) for d in sorted(official_gambling_domains())]
-        for source in ThreatSource.objects.filter(is_active=True):
-            rows.extend((d, category, source.name) for d, category in source.domain_entries())
-        return rows
+            groups.append((OFFICIAL_SOURCE_NAME, _official_file_entries()))
+        for source, entries in ThreatSource.active_sources_with_entries():
+            groups.append((source.name, entries))
+        return groups
 
     def get(self, request):
-        rows = self._rows()
+        groups = self._groups()
         sources = {}
-        for _, category, name in rows:
-            sources[name] = sources.get(name, 0) + 1
+        for name, entries in groups:
+            sources[name] = sources.get(name, 0) + len(entries)
 
         params = request.query_params
         search = params.get("search", "").strip().lower()
-        if search:
-            rows = [r for r in rows if search in r[0]]
-        if params.get("category"):
-            rows = [r for r in rows if r[1] == params["category"]]
-        if params.get("source"):
-            rows = [r for r in rows if r[2] == params["source"]]
+        category = params.get("category")
+        source_name = params.get("source")
+        selected = []
+        for name, entries in groups:
+            if source_name and name != source_name:
+                continue
+            if search and category:
+                entries = [e for e in entries if e[1] == category and search in e[0]]
+            elif search:
+                entries = [e for e in entries if search in e[0]]
+            elif category:
+                entries = [e for e in entries if e[1] == category]
+            if entries:
+                selected.append((name, entries))
 
         paginator = BlockedDomainPagination()
-        page = paginator.paginate_queryset(rows, request, view=self)
+        page = paginator.paginate_queryset(_ChainedRows(selected), request, view=self)
         response = paginator.get_paginated_response([
             {"domain": d, "category": c, "category_label": CATEGORY_LABELS.get(c, c), "source": s}
             for d, c, s in page
@@ -501,6 +513,42 @@ class BlockedDomainsView(APIView):
         response.data["page_size"] = paginator.page_size
         response.data["sources"] = [{"name": n, "count": c} for n, c in sorted(sources.items())]
         return response
+
+
+@lru_cache(maxsize=1)
+def _official_file_entries_for(domains: frozenset) -> list[tuple[str, str]]:
+    return [(d, "gambling") for d in sorted(domains)]
+
+
+def _official_file_entries() -> list[tuple[str, str]]:
+    return _official_file_entries_for(official_gambling_domains())
+
+
+class _ChainedRows:
+    """Kaynak gruplarını tek liste gibi gösterir: sayfalama yalnızca istenen dilimi üretir, bir milyonu
+    aşan kayıt her istekte yeni bir listeye kopyalanmaz."""
+
+    def __init__(self, groups):
+        self.groups = groups
+        self.total = sum(len(entries) for _, entries in groups)
+
+    def __len__(self):
+        return self.total
+
+    def __getitem__(self, index):
+        if not isinstance(index, slice):
+            raise TypeError("Yalnızca dilim desteklenir.")
+        start, stop, _ = index.indices(self.total)
+        rows = []
+        offset = 0
+        for name, entries in self.groups:
+            end = offset + len(entries)
+            if stop <= offset:
+                break
+            if start < end:
+                rows.extend((d, c, name) for d, c in entries[max(start - offset, 0):stop - offset])
+            offset = end
+        return rows
 
 
 @extend_schema(
