@@ -191,3 +191,117 @@ export const DATA_NEVER = [
   "Başlangıç ve Ebeveyn paketlerinde ziyaret edilen sitelerin geçmişi (yalnızca riskli bulunan istekler kaydedilir)",
   "DNS kayıtlarında IP adresiniz",
 ];
+
+// Engel listesi kaynakları ve lisansları. "Kaynaklar ve lisanslar" sayfası (/kaynaklar) ve README'deki kaynak
+// tablosu buradan beslenir; kaynak eklenir veya lisans değişirse önce burası güncellenir.
+// Lisanslar Aralık 2026'da kaynağın kendi deposundan veya sitesinden kontrol edildi. licenseVerified: false olanlarda
+// kaynak açık bir lisans belirtmiyor ya da belirttiği lisans tam doğrulanamadı; sayfada bu açıkça yazılır.
+// Adresler backend/shield/default_sources.py, fetchers.py ve content/management/commands/seed_demo.py ile aynıdır.
+export const SOURCES = [
+  {
+    name: "HaGeZi Gambling",
+    owner: "HaGeZi (hagezi/dns-blocklists)",
+    url: "https://github.com/hagezi/dns-blocklists",
+    license: "GPL-3.0",
+    licenseUrl: "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
+    licenseVerified: true,
+    use: "Kumar ve bahis sitelerinin engellenmesi (tam sürüm, Türk bahis sitelerinin numaralı aynaları dâhil).",
+  },
+  {
+    name: "Turk-AdFilter Bahis Kalkanı",
+    owner: "Ömer Duran (omerdduran/turk-adfilter)",
+    url: "https://github.com/omerdduran/turk-adfilter",
+    license: "GPL-3.0",
+    licenseUrl: "https://github.com/omerdduran/turk-adfilter/blob/main/LICENSE",
+    licenseVerified: true,
+    use: "Türkiye'ye yönelik yasa dışı bahis sitelerinin engellenmesi. Yalnızca alan adının tamamını engelleyen \"||alan-adi.com^\" kuralları okunur.",
+  },
+  {
+    name: "Resmî Kumar Alan Adı Havuzu",
+    owner: "Polonya Maliye Bakanlığı, yasa dışı kumar alan adları sicili",
+    url: "https://hazard.mf.gov.pl/",
+    license: "Doğrulanamadı",
+    licenseNote: "Sicil herkese açık bir API ile yayımlanıyor, ancak yeniden kullanım için açık bir lisans veya koşul bulunamadı.",
+    licenseVerified: false,
+    use: "Kumar sitelerinin engellenmesi ve yapay zekâ modelinin kumar örnekleri. İnternet yokken kullanılmak üzere bir kopyası depoda tutulur.",
+  },
+  {
+    name: "USOM Zararlı Bağlantılar",
+    owner: "T.C. Siber Güvenlik Başkanlığı (USOM)",
+    url: "https://www.usom.gov.tr/adres",
+    license: "Doğrulanamadı",
+    licenseNote: "Liste herkese açık bir API ile yayımlanıyor, ancak yeniden kullanım için açık bir lisans veya koşul bulunamadı.",
+    licenseVerified: false,
+    use: "Oltalama ve zararlı yazılım alan adlarının engellenmesi (son 30 gün, kritiklik 1-4).",
+  },
+  {
+    name: "UT1 Kara Listeleri",
+    owner: "Toulouse Capitole Üniversitesi (Fabrice Prigent)",
+    url: "https://dsi.ut-capitole.fr/blacklists/",
+    license: "Doğrulanamadı (Creative Commons, türü ve sürümü belirtilmemiş)",
+    licenseNote: "Kaynağın sitesi yalnızca \"Creative Commons sözleşmesiyle\" yayımlandığını yazıyor; data.gouv.fr kaydı CC BY-SA diyor, ancak sürüm belirtilmediği için tam doğrulanamadı.",
+    licenseVerified: false,
+    use: "Kumar, uyuşturucu, oltalama ve zararlı yazılım alan adlarının engellenmesi (yetişkin içerik arşivi alınmaz).",
+  },
+  {
+    name: "OISD NSFW",
+    owner: "oisd.nl (sjhgvr/oisd)",
+    url: "https://oisd.nl/",
+    license: "GPL-3.0",
+    licenseUrl: "https://github.com/sjhgvr/oisd/blob/main/LICENSE",
+    licenseVerified: true,
+    use: "Yetişkin içerik sitelerinin engellenmesi.",
+  },
+  {
+    name: "HaGeZi NSFW",
+    owner: "HaGeZi (hagezi/dns-blocklists)",
+    url: "https://github.com/hagezi/dns-blocklists",
+    license: "GPL-3.0",
+    licenseUrl: "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
+    licenseVerified: true,
+    use: "Yetişkin içerik sitelerinin engellenmesi.",
+  },
+  {
+    name: "StevenBlack Hosts (yetişkin içerik)",
+    owner: "Steven Black (StevenBlack/hosts)",
+    url: "https://github.com/StevenBlack/hosts",
+    license: "MIT (derleme); alt listeler MIT ve CC BY 4.0",
+    licenseUrl: "https://github.com/StevenBlack/hosts/blob/master/license.txt",
+    licenseNote: "Yetişkin içerik derlemesindeki alt listeler: hostsVN, Clefspeare13 pornhosts ve Sinfonietta (MIT); Tiuxo ve brijrajparmar27 (CC BY 4.0).",
+    licenseVerified: true,
+    use: "Yetişkin içerik sitelerinin engellenmesi.",
+  },
+];
+
+// Yapay zekâ risk modelinin eğitim verisi (backend/ml/train_risk_model.py). Bu listeler engellemede kullanılmaz,
+// yalnızca modelin eğitiminde kullanılır; depoya kopyalanmaz.
+export const AI_TRAINING_SOURCES = [
+  {
+    name: "The Block List Project (porn, gambling)",
+    owner: "The Block List Project (blocklistproject/Lists)",
+    url: "https://github.com/blocklistproject/Lists",
+    license: "Unlicense (kamu malı)",
+    licenseUrl: "https://github.com/blocklistproject/Lists/blob/master/LICENSE",
+    licenseVerified: true,
+    use: "Riskli örnekler: kumar ve yetişkin içerik alan adları.",
+  },
+  {
+    name: "Cisco Umbrella Popularity List (Top 1M)",
+    owner: "Cisco Umbrella",
+    url: "https://s3-us-west-1.amazonaws.com/umbrella-static/index.html",
+    license: "Doğrulanamadı",
+    licenseNote: "Liste ücretsiz indirilebiliyor, ancak yayın sayfası bir lisans veya kullanım koşulu belirtmiyor.",
+    licenseVerified: false,
+    use: "Temiz örnekler: dünyada en çok sorgulanan 1 milyon alan adı.",
+  },
+  {
+    name: "Chrome UX Report (CrUX) Türkiye listesi",
+    owner: "Google; CSV kopyası zakird/crux-top-lists",
+    url: "https://developer.chrome.com/docs/crux/methodology",
+    license: "CC BY 4.0",
+    licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+    licenseNote: "CrUX verisi Google tarafından CC BY 4.0 ile yayımlanır. Verinin indirildiği zakird/crux-top-lists deposunda ayrıca bir lisans dosyası yok.",
+    licenseVerified: true,
+    use: "Temiz örnekler: Türkiye'de Chrome ile en çok ziyaret edilen siteler.",
+  },
+];

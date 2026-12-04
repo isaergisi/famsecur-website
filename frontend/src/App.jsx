@@ -12,6 +12,7 @@ import Privacy from "./pages/public/Privacy";
 import Terms from "./pages/public/Terms";
 import DistanceSales from "./pages/public/DistanceSales";
 import ExplicitConsent from "./pages/public/ExplicitConsent";
+import Sources from "./pages/public/Sources";
 import PanelLayout from "./pages/panel/PanelLayout";
 import Overview from "./pages/panel/Overview";
 import Devices from "./pages/panel/Devices";
@@ -52,6 +53,7 @@ export default function App() {
         <Route path="kullanim-kosullari" element={<Terms />} />
         <Route path="mesafeli-satis" element={<DistanceSales />} />
         <Route path="acik-riza" element={<ExplicitConsent />} />
+        <Route path="kaynaklar" element={<Sources />} />
         <Route path="*" element={<NotFound />} />
       </Route>
       <Route path="panel" element={<RequireAuth><PanelLayout /></RequireAuth>}>

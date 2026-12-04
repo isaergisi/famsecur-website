@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { asList } from "../../api";
 import Alert from "../../components/Alert";
 import PageHead from "../../components/PageHead";
@@ -81,6 +82,10 @@ export default function ProtectionLists() {
         </>
       )}
       <h2 className="section-title">Engellenen alan adları</h2>
+      <p className="muted small">
+        Bu alan adları açık engel listelerinden ve resmî sicillerden olduğu gibi alınır. Listelerin sahipleri ve
+        lisansları için <Link to="/kaynaklar">Kaynaklar ve lisanslar</Link> sayfasına bakın.
+      </p>
       <BlockedDomainsBrowser path="/blocked-domains/" />
     </>
   );

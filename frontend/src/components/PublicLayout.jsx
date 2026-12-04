@@ -67,6 +67,7 @@ export default function PublicLayout() {
             <Link to="/kullanim-kosullari">Kullanım Koşulları</Link>
             <Link to="/mesafeli-satis">Mesafeli Satış Sözleşmesi</Link>
             <Link to="/acik-riza">Aile Plus Açık Rıza Metni</Link>
+            <Link to="/kaynaklar">Kaynaklar ve lisanslar</Link>
           </div>
         </div>
         <div className="container footer-bottom muted">
