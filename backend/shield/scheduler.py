@@ -12,14 +12,31 @@ komutu bu zamanlamadan bağımsız olarak her zaman çalışır.
 Açma/kapama: ``runserver`` ile kendiliğinden başlar. Başka bir sunucuda
 (gunicorn vb.) ``FAMSECUR_AUTO_UPDATE=1``, tamamen kapatmak için
 ``FAMSECUR_AUTO_UPDATE=0`` ortam değişkeni kullanılır.
+
+Tek süreç: Birden fazla gunicorn worker'ı açıksa görevleri yalnızca dosya
+kilidini (``FAMSECUR_SCHEDULER_LOCK``, varsayılan geçici klasörde
+``famsecur-scheduler.lock``) alan süreç çalıştırır. Diğerleri her uyanışta
+kilidi yeniden dener; kilit sahibi süreç kapanırsa görevi onlardan biri devralır.
+Kilit Linux/macOS'ta ``fcntl``, Windows'ta ``msvcrt`` ile alınır; ikisi de
+yoksa kilitsiz çalışılır.
 """
 
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 from datetime import timedelta
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # Linux/macOS
+    msvcrt = None
 
 from django.db import close_old_connections
 from django.utils import timezone
@@ -33,6 +50,42 @@ FIRST_RUN_DELAY_SECONDS = 60
 
 _failed_at: dict[int, object] = {}
 _started = False
+_lock_handle = None  # kilit dosyası süreç boyunca açık kalır; kapanınca kilit bırakılır
+
+NO_LOCK = object()  # kilit mekanizması olmayan sistemlerde "kilit alındı" yerine döner
+
+
+def lock_path() -> str:
+    return os.environ.get("FAMSECUR_SCHEDULER_LOCK") or os.path.join(tempfile.gettempdir(), "famsecur-scheduler.lock")
+
+
+def try_lock(path: str):
+    """Dosya kilidini beklemeden almayı dener. Alınırsa açık dosyayı (ya da kilit mekanizması yoksa
+    ``NO_LOCK``) döndürür; kilit başka bir süreçteyse ``None`` döner."""
+    if fcntl is None and msvcrt is None:
+        return NO_LOCK
+    handle = open(path, "a+b")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def holds_lock() -> bool:
+    """Bu süreç görev kilidine sahipse ya da kilidi şimdi alabildiyse True."""
+    global _lock_handle
+    if _lock_handle is None:
+        try:
+            _lock_handle = try_lock(lock_path())
+        except OSError:
+            logger.exception("Zamanlayıcı kilit dosyası açılamadı")
+    return _lock_handle is not None
 
 
 def refresh_due_sources(now=None) -> list[str]:
@@ -80,7 +133,8 @@ def run_daily_tasks() -> None:
 def _loop() -> None:
     time.sleep(FIRST_RUN_DELAY_SECONDS)
     while True:
-        run_daily_tasks()
+        if holds_lock():
+            run_daily_tasks()
         time.sleep(WAKE_SECONDS)
 
 

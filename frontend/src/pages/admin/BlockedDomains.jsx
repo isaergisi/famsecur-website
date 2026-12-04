@@ -49,7 +49,9 @@ export function BlockedDomainsBrowser({ path = "/admin/blocked-domains/" }) {
 
   // Yazmayı bitirince ara (her tuşta sunucuya gitmemek için)
   useEffect(() => {
-    const t = setTimeout(() => { setPage(1); setSearch(input.trim()); }, 350);
+    // Tek karakterlik arama sunucuda reddedilir (en az 2 karakter); o durumda filtresiz liste kalır.
+    const query = input.trim();
+    const t = setTimeout(() => { setPage(1); setSearch(query.length === 1 ? "" : query); }, 350);
     return () => clearTimeout(t);
   }, [input]);
 
@@ -71,6 +73,7 @@ export function BlockedDomainsBrowser({ path = "/admin/blocked-domains/" }) {
           {(data?.sources ?? []).map((s) => <option key={s.name} value={s.name}>{s.name} ({s.count.toLocaleString("tr-TR")})</option>)}
         </select>
       </div>
+      {input.trim().length === 1 && <p className="muted small">Aramak için en az 2 karakter girin.</p>}
       <Alert>{error?.message}</Alert>
       {data && (
         <p className="muted small">

@@ -184,7 +184,7 @@ class BlockListViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
             OpenApiParameter("category", str, description="Kategori (ör. gambling, adult, phishing, manual)"),
             OpenApiParameter("action", str, description="blocked (engellendi) veya observed (Başlangıç paketinde kaydedildi)"),
             OpenApiParameter("device", int, description="Cihaz kimliği"),
-            OpenApiParameter("search", str, description="Alan adında arama"),
+            OpenApiParameter("search", str, description="Alan adında arama (en az 2 karakter)"),
         ],
     ),
     retrieve=extend_schema(summary="Engel olayı ayrıntısı", responses={200: BlockEventSerializer, 404: E404, **AUTH_ERRORS}),
@@ -362,6 +362,7 @@ class PublicAnalyzeView(APIView):
 class ThreatSourceViewSet(viewsets.ModelViewSet):
     serializer_class = ThreatSourceSerializer
     permission_classes = [IsAdminOrReadOnly]
+    throttle_scope = None  # yalnızca özet uç noktası sınırlanır (bkz. summary)
 
     def get_serializer_context(self):
         return {**super().get_serializer_context(), "view_action": self.action}
@@ -393,9 +394,9 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
         responses={200: inline_serializer("EngelListesiOzeti", {
             "unique_domains": serializers.IntegerField(),
             "source_total": serializers.IntegerField(),
-        })},
+        }), 429: E429},
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], throttle_scope="threat_summary")
     def summary(self, request):
         rows, sources = blocked_domain_rows()
         return Response({"unique_domains": len(rows), "source_total": sum(s["count"] for s in sources)})
@@ -464,7 +465,7 @@ class BlockedDomainPagination(PageNumberPagination):
         "Sayfa başına 50 kayıt."
     ),
     parameters=[
-        OpenApiParameter("search", str, description="Alan adında arama"),
+        OpenApiParameter("search", str, description="Alan adında arama (en az 2 karakter)"),
         OpenApiParameter("category", str, description="Kategori (ör. gambling, phishing)"),
         OpenApiParameter("source", str, description="Kaynak adı"),
         OpenApiParameter("page", int, description="Sayfa numarası"),
@@ -476,17 +477,22 @@ class BlockedDomainPagination(PageNumberPagination):
         "page_size": serializers.IntegerField(),
         "sources": serializers.ListField(child=serializers.DictField()),
         "results": serializers.ListField(child=serializers.DictField()),
-    }), **AUTH_ERRORS},
+    }), 400: E400, 429: E429, **AUTH_ERRORS},
 )
 class BlockedDomainsView(APIView):
     """GET /api/admin/blocked-domains/ — listelerdeki tüm engelli alan adları, aranabilir ve sayfalı."""
 
     permission_classes = [IsAdminRole]
+    throttle_scope = "admin_blocked_domains"
+    MIN_SEARCH_LENGTH = 2
 
     def get(self, request):
-        rows, sources = blocked_domain_rows()
         params = request.query_params
         search = params.get("search", "").strip().lower()
+        if 0 < len(search) < self.MIN_SEARCH_LENGTH:
+            message = f"Arama için en az {self.MIN_SEARCH_LENGTH} karakter girin."
+            return Response({"detail": message, "errors": {"search": [message]}}, status=status.HTTP_400_BAD_REQUEST)
+        rows, sources = blocked_domain_rows()
         category = params.get("category")
         source_name = params.get("source")
         if search or category or source_name:
@@ -557,6 +563,7 @@ class ParentBlockedDomainsView(BlockedDomainsView):
 
     permission_classes = [permissions.IsAuthenticated]
     http_method_names = ["get", "head", "options"]
+    throttle_scope = "blocked_domains"
 
 
 # Kullanıcının panelden verip geri alabildiği onaylar. Sözleşme ve aydınlatma kayıtları geri alınamaz

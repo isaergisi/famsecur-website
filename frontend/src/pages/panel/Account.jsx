@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, fieldErrors } from "../../api";
+import { api, fieldErrors, tokens } from "../../api";
 import { useAuth } from "../../auth";
 import Alert from "../../components/Alert";
 import Field from "../../components/Field";
@@ -58,6 +58,8 @@ export default function Account() {
     setPwError("");
     try {
       const res = await api.post("/auth/change-password/", pw);
+      // Şifre değişince eski oturumlar kapanır; bu oturum sunucunun verdiği yeni anahtarla sürer.
+      tokens.set(res.access);
       notify(res.detail);
       setPw({ current_password: "", new_password: "" });
     } catch (err) {

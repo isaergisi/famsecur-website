@@ -1,8 +1,15 @@
-// Backend REST API istemcisi. JWT anahtarlarını saklar, süresi dolan erişim
-// anahtarını otomatik yeniler ve hataları anlamlı mesajlarla fırlatır.
+// Backend REST API istemcisi. Erişim anahtarını yalnızca bellekte tutar, süresi
+// dolan anahtarı otomatik yeniler ve hataları anlamlı mesajlarla fırlatır.
+// Yenileme anahtarı tarayıcının httpOnly çerezindedir; JavaScript onu hiç görmez.
 
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
-const TOKEN_KEY = "famsecur.tokens";
+
+// Eski sürümler anahtarları localStorage'da tutuyordu; kalıntıyı temizle.
+try {
+  localStorage.removeItem("famsecur.tokens");
+} catch {
+  // localStorage kapalıysa yapılacak bir şey yok
+}
 
 export class ApiError extends Error {
   constructor(message, status, errors = {}) {
@@ -12,19 +19,14 @@ export class ApiError extends Error {
   }
 }
 
+let accessToken = null;
 export const tokens = {
-  get() {
-    try {
-      return JSON.parse(localStorage.getItem(TOKEN_KEY)) || null;
-    } catch {
-      return null;
-    }
-  },
+  get: () => accessToken,
   set(value) {
-    localStorage.setItem(TOKEN_KEY, JSON.stringify(value));
+    accessToken = value || null;
   },
   clear() {
-    localStorage.removeItem(TOKEN_KEY);
+    accessToken = null;
   },
 };
 
@@ -33,19 +35,20 @@ export function setSessionExpiredHandler(handler) {
   onSessionExpired = handler;
 }
 
+// Çerezdeki yenileme anahtarıyla yeni erişim anahtarı alır. Aynı anda gelen çağrılar
+// tek isteği paylaşır; aksi hâlde ikinci istek kara listeye alınmış eski anahtarı gönderirdi.
 let refreshing = null;
-async function refreshAccessToken() {
-  const current = tokens.get();
-  if (!current?.refresh) return false;
+export async function refreshAccessToken() {
   refreshing ??= fetch(`${API_BASE}/auth/refresh/`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh: current.refresh }),
+    body: "{}",
   })
     .then(async (res) => {
       if (!res.ok) return false;
       const data = await res.json();
-      tokens.set({ access: data.access, refresh: data.refresh || current.refresh });
+      tokens.set(data.access);
       return true;
     })
     .catch(() => false)
@@ -58,7 +61,7 @@ async function refreshAccessToken() {
 async function request(method, path, body, { auth = true, retry = true } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const access = tokens.get()?.access;
+  const access = tokens.get();
   if (auth && access) headers.Authorization = `Bearer ${access}`;
 
   let res;
@@ -66,6 +69,7 @@ async function request(method, path, body, { auth = true, retry = true } = {}) {
     res = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
+      credentials: "include",
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {

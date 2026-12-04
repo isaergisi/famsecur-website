@@ -8,3 +8,5 @@ scikit-learn>=1.9,<1.10
 joblib>=1.4
 tldextract>=5.1
 certifi>=2024.2
+dj-database-url>=2.2
+psycopg[binary]>=3.2

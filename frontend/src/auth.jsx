@@ -1,37 +1,50 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, setSessionExpiredHandler, tokens } from "./api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { api, refreshAccessToken, setSessionExpiredHandler, tokens } from "./api";
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(Boolean(tokens.get()));
+  // Sayfa açılınca oturum, çerezdeki yenileme anahtarıyla geri getirilir; o sürede yükleniyor gösterilir.
+  const [loading, setLoading] = useState(true);
+  const pendingLogout = useRef(null);
 
   const logout = useCallback(() => {
+    // Sunucu yenileme anahtarını kara listeye alır ve çerezi siler. İstek başarısız olsa da
+    // (ör. oturum zaten kapanmış) yerel oturum kapatılır.
+    pendingLogout.current = api.post("/auth/logout/", {}, { auth: false }).catch(() => {});
     tokens.clear();
     setUser(null);
   }, []);
 
   useEffect(() => {
     setSessionExpiredHandler(() => setUser(null));
-    if (!tokens.get()) return;
-    api
-      .get("/auth/me/")
-      .then(setUser)
-      .catch(logout)
-      .finally(() => setLoading(false));
-  }, [logout]);
+    let active = true;
+    refreshAccessToken()
+      .then((ok) => (ok ? api.get("/auth/me/") : null))
+      .then((me) => active && setUser(me))
+      .catch(() => {
+        tokens.clear();
+        if (active) setUser(null);
+      })
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const login = useCallback(async (email, password) => {
+    await pendingLogout.current; // çıkış yanıtı yeni oturumun çerezini silmesin
     const data = await api.post("/auth/login/", { email, password }, { auth: false });
-    tokens.set({ access: data.access, refresh: data.refresh });
+    tokens.set(data.access);
     setUser(data.user);
     return data.user;
   }, []);
 
   const register = useCallback(async (payload) => {
+    await pendingLogout.current;
     const data = await api.post("/auth/register/", payload, { auth: false });
-    tokens.set({ access: data.access, refresh: data.refresh });
+    tokens.set(data.access);
     setUser(data.user);
     return data.user;
   }, []);
