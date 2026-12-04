@@ -101,15 +101,65 @@ Tüm uç noktaların Türkçe açıklamalı, tarayıcıdan denenebilir belgesi b
 
 Kilitli uç noktaları denemek için: `POST /api/auth/login/` ile demo hesabıyla
 giriş yapın, yanıttaki `access` değerini kopyalayıp sağ üstteki **Authorize**
-düğmesine yapıştırın. Belge `drf-spectacular` ile koddan otomatik üretilir;
-internet bağlantısı olmadan da açılır.
+düğmesine yapıştırın. 30 dakika sonra erişim anahtarının süresi dolunca
+`POST /api/auth/refresh/` uç noktasını gövdesi `{}` olarak çalıştırın; yenileme
+anahtarı girişte tarayıcıya çerez olarak kaydedildiği için kendiliğinden gider.
+Dönen yeni `access` değerini tekrar **Authorize**'a yapıştırın. Belge
+`drf-spectacular` ile koddan otomatik üretilir; internet bağlantısı olmadan da açılır.
+
+### Oturum yönetimi
+
+| Anahtar | Süre | Nerede durur |
+| --- | --- | --- |
+| Erişim (`access`) | 30 dk | Yanıt gövdesinde döner; arayüz yalnızca **bellekte** tutar (localStorage'a yazılmaz) |
+| Yenileme (`refresh`) | 7 gün | Yalnızca `famsecur_refresh` çerezinde: `HttpOnly`, `SameSite=Strict`, `Path=/api/auth/`, `DEBUG` kapalıyken `Secure` |
+
+- **Giriş / kayıt / yenileme** yanıtlarında yenileme anahtarı gövdede dönmez,
+  çereze yazılır. JavaScript bu çerezi okuyamaz; böylece sayfaya sızan bir
+  betik uzun ömürlü anahtarı çalamaz.
+- **Sayfa yenilenince** arayüz `POST /api/auth/refresh/` çağırır; çerez geçerliyse
+  yeni erişim anahtarı alınır ve oturum geri gelir. Bütün istekler
+  `credentials: "include"` ile gider.
+- **Her yenilemede** kullanılan yenileme anahtarı kara listeye alınır, yenisi
+  çereze yazılır (`ROTATE_REFRESH_TOKENS` + `BLACKLIST_AFTER_ROTATION`). Eski
+  bir anahtar tekrar kullanılırsa 401 döner.
+- **Çıkış** (`POST /api/auth/logout/`) yenileme anahtarını kara listeye alır ve
+  çerezi siler. Anahtar yoksa ya da geçersizse 400 döner.
+- **Şifre değiştirilince** kullanıcının bütün yenileme anahtarları kara listeye
+  alınır; diğer cihazlar en geç 30 dakika içinde (erişim anahtarı dolunca)
+  oturumdan düşer. Şifreyi değiştiren oturuma yeni anahtar verilir.
+- Tarayıcı dışı istemciler (curl, Postman) yenileme ve çıkış isteklerinde
+  anahtarı gövdede `{"refresh": "..."}` olarak da gönderebilir; anahtarı
+  `Set-Cookie` başlığından alırlar.
+- Arayüz ile API **aynı sitede** olmalıdır (ör. `famsecur.com` ve
+  `api.famsecur.com`). Geliştirmede Vite `/api` isteklerini Django'ya
+  yönlendirdiği için bu kendiliğinden sağlanır; `frontend/.env` içinde
+  `VITE_API_URL=http://127.0.0.1:8000/api` tanımlamayın, yoksa `localhost`
+  ile `127.0.0.1` farklı site sayılır ve çerez gönderilmez.
+- Kara listedeki süresi dolmuş kayıtlar ara sıra
+  `python manage.py flushexpiredtokens` ile temizlenebilir.
+
+### Hız sınırları
+
+| Uç nokta | Kapsam (`DEFAULT_THROTTLE_RATES`) | Sınır |
+| --- | --- | --- |
+| `/api/auth/register/`, `/api/auth/login/` | `auth` | 20/dk |
+| `/api/analyze/` | `public_analyze` | 30/dk |
+| `/api/contact-requests/` (gönderme) | `contact` | 5/saat |
+| `/api/blocked-domains/` | `blocked_domains` | 60/dk |
+| `/api/admin/blocked-domains/` | `admin_blocked_domains` | 120/dk |
+| `/api/threat-sources/summary/` | `threat_summary` | 30/dk |
+
+Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
+`search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
 
 | Metot | Yol | Yetki | Açıklama |
 | --- | --- | --- | --- |
-| POST | `/api/auth/register/` | Herkes | Kayıt; kullanıcı + JWT döner |
-| POST | `/api/auth/login/` | Herkes | Giriş; JWT döner |
-| POST | `/api/auth/refresh/` | Herkes | Erişim anahtarını yeniler |
+| POST | `/api/auth/register/` | Herkes | Kayıt; kullanıcı + erişim anahtarı döner, yenileme anahtarı çereze yazılır |
+| POST | `/api/auth/login/` | Herkes | Giriş; erişim anahtarı döner, yenileme anahtarı çereze yazılır |
+| POST | `/api/auth/refresh/` | Çerez | Erişim anahtarını yeniler (yenileme anahtarını döndürür) |
+| POST | `/api/auth/logout/` | Çerez | Yenileme anahtarını kara listeye alır, çerezi siler |
 | GET, PATCH | `/api/auth/me/` | Giriş | Profil |
 | POST | `/api/auth/change-password/` | Giriş | Şifre değiştirme |
 | GET, PATCH | `/api/family/` | Ebeveyn | Aile bilgisi ve özet |
@@ -126,7 +176,8 @@ internet bağlantısı olmadan da açılır.
 | GET / POST, PUT, PATCH, DELETE | `/api/threat-sources/` | Herkes / Yönetici | Tehdit kaynakları |
 | GET, POST, PATCH, DELETE | `/api/admin/users/` | Yönetici | Kullanıcı yönetimi (var olan hesapta yalnızca aktif/pasif) |
 | GET | `/api/admin/stats/` | Yönetici | Platform istatistikleri |
-| GET | `/api/admin/blocked-domains/` | Yönetici | Listelerdeki engelli alan adları (`?search=&category=&source=&page=`, sayfa başına 50) |
+| GET | `/api/admin/blocked-domains/` | Yönetici | Listelerdeki engelli alan adları (`?search=&category=&source=&page=`, sayfa başına 50, arama en az 2 karakter) |
+| GET | `/api/blocked-domains/` | Giriş | Aynı liste, salt okunur |
 
 ## Yapay zekâ risk modeli
 
@@ -252,7 +303,7 @@ cd backend
 py -m venv .venv                     # "py" yoksa: python -m venv .venv
 .venv\Scripts\Activate.ps1           # satır başında (.venv) görünmeli
 pip install -r requirements.txt
-python manage.py migrate
+python manage.py migrate             # oturum kara listesi tabloları da burada oluşur
 python manage.py seed_demo           # demo hesapları ve örnek veri
 python manage.py runserver           # http://127.0.0.1:8000 — bu terminali açık bırakın
 ```
@@ -281,6 +332,16 @@ biriyle giriş yapın.
 
 - 1. terminal: `cd backend`, `.venv\Scripts\Activate.ps1`, `python manage.py runserver`
 - 2. terminal: `cd frontend`, `npm run dev`
+
+**Güncelleme çektikten sonra** (`git pull` ya da yeni dal) 1. terminalde
+`pip install -r requirements.txt` ve `python manage.py migrate` komutlarını
+bir kez çalıştırın; yeni paketler ve tablolar böyle gelir.
+
+Testler (1. terminalde, `.venv` etkinken):
+
+```powershell
+python manage.py test tests
+```
 
 ### macOS / Linux
 
@@ -311,7 +372,19 @@ npm run dev                      # http://localhost:5173
 ```
 
 Geliştirmede Vite, `/api` isteklerini `http://127.0.0.1:8000` adresine yönlendirir.
-API başka bir adresteyse `frontend/.env` dosyasında `VITE_API_URL` tanımlayın.
+Arayüzü her zaman `http://localhost:5173` üzerinden açın. API yayında başka bir
+adresteyse `frontend/.env` dosyasında `VITE_API_URL` tanımlayın (arayüzle aynı
+sitede olmalı, bkz. [Oturum yönetimi](#oturum-yönetimi)).
+
+Veritabanı varsayılan olarak `backend/db.sqlite3` dosyasıdır. PostgreSQL
+kullanmak için `DATABASE_URL` ortam değişkenini verin:
+
+```bash
+DATABASE_URL=postgres://famsecur:sifre@localhost:5432/famsecur python manage.py migrate
+```
+
+PowerShell'de: `$env:DATABASE_URL = "postgres://famsecur:sifre@localhost:5432/famsecur"`.
+Gerekli `psycopg` sürücüsü `requirements.txt` ile kurulur.
 
 ### Örnek aileler ve iletişim talepleri (isteğe bağlı)
 
@@ -399,6 +472,64 @@ filtresi bu sayede tüm listelerde çalışır.
 `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın. Demo şifrelerini
 kullanmayın.
 
+| Ortam değişkeni | Varsayılan | Ne işe yarar |
+| --- | --- | --- |
+| `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
+| `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com` |
+| `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
+| `DJANGO_SECURE_HSTS_SECONDS` | `3600` | HSTS süresi. Site HTTPS'te sorunsuz çalışınca kademeli artırın (ör. `86400`, sonra `31536000`) |
+| `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
+| `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
+
+`DEBUG` kapalıyken ayrıca `SECURE_HSTS_INCLUDE_SUBDOMAINS`,
+`SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_CONTENT_TYPE_NOSNIFF`
+açılır ve oturum çerezi `Secure` olur. Ayarları denetlemek için:
+
+```bash
+DJANGO_DEBUG=0 DJANGO_SECRET_KEY=uzun-rastgele-bir-anahtar python manage.py check --deploy
+```
+
+**Zamanlanmış görevler.** Gunicorn birden fazla worker ile çalıştığında
+arka plan görevini yalnızca dosya kilidini alan tek bir süreç yürütür (kilit
+dosyası `FAMSECUR_SCHEDULER_LOCK` ile değiştirilebilir). Yine de üretimde
+önerilen yol, worker'larda zamanlayıcıyı `FAMSECUR_AUTO_UPDATE=0` ile kapatıp
+görevi işletim sisteminin zamanlayıcısına vermektir. `refresh_sources` komutu
+kaynakları yeniledikten sonra saklama süresi dolan engel olaylarını da siler,
+yani günlük bakımın tamamını yapar. Örnek cron satırı
+(her gün 04:00):
+
+```cron
+0 4 * * * cd /srv/famsecur/backend && /srv/famsecur/backend/.venv/bin/python manage.py refresh_sources >> /var/log/famsecur-refresh.log 2>&1
+```
+
+ya da systemd timer:
+
+```ini
+# /etc/systemd/system/famsecur-refresh.service
+[Unit]
+Description=FamSecur tehdit kaynaklarını yenile
+
+[Service]
+Type=oneshot
+User=famsecur
+WorkingDirectory=/srv/famsecur/backend
+EnvironmentFile=/srv/famsecur/.env
+ExecStart=/srv/famsecur/backend/.venv/bin/python manage.py refresh_sources
+
+# /etc/systemd/system/famsecur-refresh.timer
+[Unit]
+Description=FamSecur tehdit kaynaklarını her gün yenile
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`sudo systemctl enable --now famsecur-refresh.timer` ile etkinleştirin.
+
 ## Proje yapısı
 
 ```
@@ -410,7 +541,7 @@ backend/
   ml/          yapay zekâ risk modeli: eğitim betiği ve kayıtlı model
   tests/       API testleri
 frontend/
-  src/api.js            REST istemcisi (JWT, otomatik yenileme, hata yönetimi)
+  src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
   src/pages/public/     tanıtım sitesi, SSS, iletişim, giriş, kayıt
   src/pages/panel/      ebeveyn paneli

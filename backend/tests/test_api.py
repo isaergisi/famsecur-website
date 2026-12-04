@@ -69,8 +69,10 @@ class AuthTests(BaseAPITest):
         self.register()
         login = self.login_as()
         self.assertEqual(self.client.get("/api/auth/me/").data["email"], "veli@example.com")
-        response = self.client.post("/api/auth/refresh/", {"refresh": login.data["refresh"]}, format="json")
+        self.assertNotIn("refresh", login.data)  # yenileme anahtarı yalnızca httpOnly çerezde
+        response = self.client.post("/api/auth/refresh/", {}, format="json")  # çerez kendiliğinden gider
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("access", response.data)
 
 
 class FamilyResourceTests(BaseAPITest):

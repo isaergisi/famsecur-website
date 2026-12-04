@@ -2,14 +2,18 @@
 
 "Adresten otomatik güncelle" işaretli ve aktif tüm kaynaklar için kaynak
 adresinden alan adlarını çeker. Bir kaynak başarısız olursa onun eski listesi
-korunur, diğerleri güncellenmeye devam eder. Düzenli çalıştırmak için Windows
-Görev Zamanlayıcı'ya veya cron'a eklenebilir.
+korunur, diğerleri güncellenmeye devam eder. Ardından saklama süresi dolan
+engel olaylarını da siler (``--no-prune`` ile atlanır); böylece arka plan
+zamanlayıcısı kapalıyken (``FAMSECUR_AUTO_UPDATE=0``) günlük bakımın tamamı bu
+komutla yapılır. Düzenli çalıştırmak için Windows Görev Zamanlayıcı'ya, cron'a
+veya systemd timer'a eklenebilir.
 """
 
 from django.core.management.base import BaseCommand
 
 from shield.fetchers import DEFAULT_TIMEOUT, refresh_source
 from shield.models import ThreatSource
+from shield.scheduler import prune_all_families
 
 
 class Command(BaseCommand):
@@ -17,8 +21,14 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="İstek başına zaman aşımı, saniye")
+        parser.add_argument("--no-prune", action="store_true", help="Saklama süresi dolan engel olaylarını silme")
 
-    def handle(self, *args, timeout, **options):
+    def handle(self, *args, timeout, no_prune, **options):
+        self.refresh(timeout)
+        if not no_prune:
+            self.stdout.write(f"Saklama süresi dolan {prune_all_families()} engel olayı silindi.")
+
+    def refresh(self, timeout):
         sources = ThreatSource.objects.filter(is_active=True, auto_update=True)
         if not sources:
             self.stdout.write("Otomatik güncellenecek aktif kaynak yok.")

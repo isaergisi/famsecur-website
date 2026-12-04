@@ -125,8 +125,9 @@ export default function Privacy() {
 
         <h2>10. Tarayıcıda saklanan bilgiler</h2>
         <p>
-          Oturumunuzun açık kalması için giriş anahtarları tarayıcınızın yerel deposunda (localStorage) tutulur. Reklam
-          veya izleme çerezi kullanılmaz.
+          Oturumunuzun açık kalması için yalnızca bir oturum çerezi kullanılır. Bu çerez sayfadaki betiklerin okuyamadığı
+          (httpOnly) bir çerezdir, yalnızca bizim sunucumuza giden giriş isteklerinde gönderilir ve en geç 7 gün sonra ya da
+          çıkış yaptığınızda silinir. Reklam veya izleme çerezi kullanılmaz.
         </p>
 
         <h2>11. Verilerin silinmesi, rızanın geri alınması ve hesabın kapatılması</h2>

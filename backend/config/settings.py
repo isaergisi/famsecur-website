@@ -19,6 +19,11 @@ if not SECRET_KEY:
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 
+
+def env_list(name, default=""):
+    """Virgülle ayrılmış ortam değişkenini boş öğeler olmadan listeye çevirir."""
+    return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -27,6 +32,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
     "corsheaders",
     "drf_spectacular",
     "drf_spectacular_sidecar",
@@ -65,12 +71,23 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.environ.get("DJANGO_DB_PATH", BASE_DIR / "db.sqlite3"),
+# DATABASE_URL verilirse (ör. postgres://kullanici:sifre@sunucu:5432/famsecur) o veritabanı,
+# verilmezse geliştirme için SQLite kullanılır.
+if os.environ.get("DATABASE_URL"):
+    import dj_database_url
+
+    DATABASES = {
+        "default": dj_database_url.parse(
+            os.environ["DATABASE_URL"], conn_max_age=600, conn_health_checks=True
+        )
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": os.environ.get("DJANGO_DB_PATH", BASE_DIR / "db.sqlite3"),
+        }
+    }
 
 AUTH_USER_MODEL = "accounts.User"
 
@@ -106,6 +123,9 @@ REST_FRAMEWORK = {
         "public_analyze": "30/minute",
         "contact": "5/hour",
         "auth": "20/minute",
+        "blocked_domains": "60/minute",
+        "admin_blocked_domains": "120/minute",
+        "threat_summary": "30/minute",
     },
 }
 
@@ -113,8 +133,16 @@ SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
 }
+
+# Yenileme (refresh) anahtarı JavaScript'in okuyamadığı bir çerezde taşınır; yalnızca /api/auth/
+# altındaki isteklerle gönderilir. Erişim (access) anahtarı istemcide yalnızca bellekte tutulur.
+REFRESH_COOKIE_NAME = "famsecur_refresh"
+REFRESH_COOKIE_PATH = "/api/auth/"
+REFRESH_COOKIE_SAMESITE = "Strict"
+REFRESH_COOKIE_SECURE = not DEBUG
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "FamSecur API",
@@ -124,7 +152,13 @@ SPECTACULAR_SETTINGS = {
         "1. `POST /api/auth/login/` uç noktasını açın, *Try it out* ile demo hesabıyla giriş yapın "
         "(ebeveyn: `ebeveyn@famsecur.com` / `Ebeveyn.12345`, yönetici: `admin@famsecur.com` / `Admin.12345`).\n"
         "2. Yanıttaki `access` değerini kopyalayın.\n"
-        "3. Sağ üstteki **Authorize** düğmesine basıp yapıştırın. Artık kilitli uç noktaları deneyebilirsiniz.\n\n"
+        "3. Sağ üstteki **Authorize** düğmesine basıp yapıştırın. Artık kilitli uç noktaları deneyebilirsiniz.\n"
+        "4. Erişim anahtarının süresi (30 dk) dolunca `POST /api/auth/refresh/` uç noktasını gövdesi boş "
+        "(`{}`) gönderin: yenileme anahtarı girişte tarayıcıya httpOnly çerez olarak kaydedildiği için "
+        "otomatik gider. Dönen yeni `access` değerini yeniden **Authorize**'a yapıştırın.\n\n"
+        "Yenileme anahtarı yanıt gövdesinde dönmez; `famsecur_refresh` çerezinde taşınır. Tarayıcı dışı "
+        "istemciler (curl, Postman) bu çerezi saklayıp göndermeli ya da anahtarı gövdede `refresh` alanıyla "
+        "göndermelidir.\n\n"
         "Tüm hatalar `{\"detail\": \"...\", \"errors\": {alan: [mesaj]}}` biçiminde Türkçe döner."
     ),
     "VERSION": "1.0.0",
@@ -152,6 +186,27 @@ SPECTACULAR_SETTINGS = {
     ],
 }
 
-CORS_ALLOWED_ORIGINS = os.environ.get(
-    "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-).split(",")
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+# Yenileme çerezinin farklı adresteki arayüzden gelen isteklerle de gönderilebilmesi için.
+CORS_ALLOW_CREDENTIALS = True
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
+
+# Üretim güvenlik ayarları (DEBUG kapalıyken). Ters vekil (nginx, Caddy) arkasında HTTPS
+# sonlandırılıyorsa DJANGO_SECURE_PROXY_SSL_HEADER=1 ile X-Forwarded-Proto başlığına güvenilir.
+if os.environ.get("DJANGO_SECURE_PROXY_SSL_HEADER") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+if not DEBUG:
+    SECURE_SSL_REDIRECT = os.environ.get("DJANGO_SECURE_SSL_REDIRECT", "1") == "1"
+    # HSTS kısa bir süreyle başlar; site HTTPS'te sorunsuz çalıştığı görülünce ortam değişkeniyle
+    # artırılır (ör. 31536000 = 1 yıl). Tarayıcı bu süre boyunca siteye yalnızca HTTPS ile gider.
+    SECURE_HSTS_SECONDS = int(os.environ.get("DJANGO_SECURE_HSTS_SECONDS", "3600"))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = os.environ.get("DJANGO_SECURE_HSTS_PRELOAD") == "1"
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    # HSTS preload listesine girmek geri alınması aylar süren bir karardır ve en az 1 yıllık HSTS
+    # ister; bu yüzden varsayılan kapalıdır ve check --deploy'un bu konudaki uyarısı susturulur.
+    if not SECURE_HSTS_PRELOAD:
+        SILENCED_SYSTEM_CHECKS = ["security.W021"]
