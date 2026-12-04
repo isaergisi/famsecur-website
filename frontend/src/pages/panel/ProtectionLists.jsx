@@ -8,6 +8,7 @@ import { BlockedDomainsBrowser } from "../admin/BlockedDomains";
 
 // Koruma listelerindeki önemli gelişmeler. Yeni kaynak veya özellik eklendikçe başa yeni satır eklenir.
 const MILESTONES = [
+  { date: "2026-12-04", title: "Türkiye odaklı kumar listeleri eklendi", text: "HaGeZi'nin kumar listesi ve yerli Turk-AdFilter Bahis Kalkanı korumaya katıldı; yasa dışı bahis sitelerinin sürekli değişen numaralı adresleri günde birkaç kez izleniyor. Türkçe ifşa ve ilan sitelerini adından tanıyan kalıplar da eklendi." },
   { date: "2026-12-03", title: "Yetişkin içerik listeleri eklendi", text: "OISD, HaGeZi ve StevenBlack'in açık yetişkin içerik listeleri korumaya katıldı; aynı site birden fazla listede olsa da bir kez sayılır." },
   { date: "2026-11-19", title: "UT1 Kara Listeleri eklendi", text: "Toulouse Capitole Üniversitesi'nin kumar, uyuşturucu, oltalama ve zararlı yazılım listeleri korumaya katıldı." },
   { date: "2026-11-19", title: "Listeler her gün güncelleniyor", text: "Listeler her gün, yayımlandıkları adreslerden otomatik olarak yenileniyor; her güncelleme bu sayfada tarihiyle görünür." },

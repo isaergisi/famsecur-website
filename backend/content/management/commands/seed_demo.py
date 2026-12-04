@@ -13,7 +13,7 @@ from django.utils import timezone
 from accounts.models import User
 from content.faq_data import FAQS
 from content.models import FAQ
-from shield.default_sources import ADULT_SOURCES
+from shield.default_sources import ADULT_SOURCES, GAMBLING_SOURCES
 from shield.models import ConsentRecord, DailyDomainStat, Device, Family, ThreatSource
 from shield.services import check_domain
 
@@ -48,7 +48,7 @@ SOURCES = [
         "source_url": "https://dsi.ut-capitole.fr/blacklists/",
         "auto_update": True,
     },
-    *({**source, "auto_update": True} for source in ADULT_SOURCES),
+    *({**source, "auto_update": True} for source in ADULT_SOURCES + GAMBLING_SOURCES),
 ]
 
 
