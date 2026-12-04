@@ -1,4 +1,5 @@
 from django.core.cache import cache
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -492,6 +493,7 @@ class DailyTaskTests(BaseAPITest):
 
 
 class ApiDocsTests(APITestCase):
+    @override_settings(FAMSECUR_API_DOCS="public")
     def test_schema_and_docs_pages_are_public(self):
         schema = self.client.get("/api/schema/")
         self.assertEqual(schema.status_code, 200)
