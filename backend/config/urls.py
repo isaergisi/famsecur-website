@@ -12,6 +12,7 @@ from accounts.views import (
     RefreshView,
     RegisterView,
 )
+from config.docs import api_docs_view
 from content.views import ContactRequestViewSet, FAQViewSet
 from shield.views import (
     AdminStatsView,
@@ -64,8 +65,9 @@ urlpatterns = [
     path("api/admin/blocked-domains/", BlockedDomainsView.as_view(), name="blocked-domains"),
     path("api/blocked-domains/", ParentBlockedDomainsView.as_view(), name="parent-blocked-domains"),
     path("api/", include(router.urls)),
-    # API belgesi: koddan otomatik üretilen OpenAPI şeması ve arayüzleri
-    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
-    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
-    path("api/redoc/", SpectacularRedocView.as_view(url_name="schema"), name="redoc"),
+    # API belgesi: koddan otomatik üretilen OpenAPI şeması ve arayüzleri. Kime açık olduğu
+    # FAMSECUR_API_DOCS ile belirlenir (config/docs.py); üretimde varsayılan olarak kapalıdır.
+    path("api/schema/", api_docs_view(SpectacularAPIView.as_view(), as_json=True), name="schema"),
+    path("api/docs/", api_docs_view(SpectacularSwaggerView.as_view(url_name="schema")), name="swagger-ui"),
+    path("api/redoc/", api_docs_view(SpectacularRedocView.as_view(url_name="schema")), name="redoc"),
 ]

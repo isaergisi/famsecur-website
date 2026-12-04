@@ -1,4 +1,4 @@
-"""Örnek aileler ve iletişim talepleri: python manage.py seed_families
+"""Örnek aileler ve iletişim talepleri: python manage.py seed_families  (DEBUG kapalıyken --force ister)
 
 10 ebeveyn hesabı (her birine aile, varsayılan politika, cihazlar ve birkaç
 engel olayı) ile 3 iletişim talebi oluşturur. Tekrar çalıştırmak güvenlidir:
@@ -7,13 +7,14 @@ var olan kayıtlar yeniden oluşturulmaz.
 Tüm örnek ebeveynlerin şifresi: Aile.12345
 """
 
-from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from accounts.models import User
 from content.models import ContactRequest
 from shield.models import Device, Family
 from shield.services import check_domain
+
+from ._demo_guard import DemoDataCommand
 
 PASSWORD = "Aile.12345"
 
@@ -76,11 +77,15 @@ CONTACT_REQUESTS = [
 ]
 
 
-class Command(BaseCommand):
+class Command(DemoDataCommand):
     help = "10 örnek aile (ebeveyn hesabı, cihazlar, engel olayları) ve 3 iletişim talebi oluşturur."
 
-    @transaction.atomic
     def handle(self, *args, **options):
+        self.check_environment(options["force"])
+        self.seed(*args, **options)
+
+    @transaction.atomic
+    def seed(self, *args, **options):
         new_families = 0
         for first_name, last_name, email, devices, domains in FAMILIES:
             user, created = User.objects.get_or_create(

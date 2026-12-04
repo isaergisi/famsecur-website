@@ -8,6 +8,8 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
@@ -144,13 +146,33 @@ REFRESH_COOKIE_PATH = "/api/auth/"
 REFRESH_COOKIE_SAMESITE = "Strict"
 REFRESH_COOKIE_SECURE = not DEBUG
 
+# Demo hesap bilgileri yalnızca geliştirmede (DEBUG açıkken) API belgesinde görünür.
+DEMO_LOGIN_HINT = (
+    "demo hesabıyla giriş yapın "
+    "(ebeveyn: `ebeveyn@famsecur.com` / `Ebeveyn.12345`, yönetici: `admin@famsecur.com` / `Admin.12345`)"
+)
+API_LOGIN_HINT = DEMO_LOGIN_HINT if DEBUG else "kendi hesabınızın e-posta adresi ve şifresiyle giriş yapın"
+
+# API belgesi (/api/schema/, /api/docs/, /api/redoc/) kime açık:
+#   tanımsız → DEBUG açıksa "public", kapalıysa "off"
+#   public   → herkese açık
+#   admin    → yalnızca yönetici (role=admin); tarayıcıda /django-admin/ girişiyle açılan Django oturumu
+#              ya da JWT Bearer başlığı kabul edilir
+#   off      → her durumda kapalı (404)
+API_DOCS_MODES = ("public", "admin", "off")
+FAMSECUR_API_DOCS = os.environ.get("FAMSECUR_API_DOCS", "").strip().lower() or ("public" if DEBUG else "off")
+if FAMSECUR_API_DOCS not in API_DOCS_MODES:
+    raise ImproperlyConfigured(
+        f"FAMSECUR_API_DOCS ortam değişkeni geçersiz: {os.environ.get('FAMSECUR_API_DOCS')!r}. "
+        "Geçerli değerler: public, admin, off (ya da tanımsız bırakın)."
+    )
+
 SPECTACULAR_SETTINGS = {
     "TITLE": "FamSecur API",
     "DESCRIPTION": (
         "FamSecur ebeveyn koruma sisteminin REST API belgesi.\n\n"
         "**Nasıl denenir?**\n"
-        "1. `POST /api/auth/login/` uç noktasını açın, *Try it out* ile demo hesabıyla giriş yapın "
-        "(ebeveyn: `ebeveyn@famsecur.com` / `Ebeveyn.12345`, yönetici: `admin@famsecur.com` / `Admin.12345`).\n"
+        f"1. `POST /api/auth/login/` uç noktasını açın, *Try it out* ile {API_LOGIN_HINT}.\n"
         "2. Yanıttaki `access` değerini kopyalayın.\n"
         "3. Sağ üstteki **Authorize** düğmesine basıp yapıştırın. Artık kilitli uç noktaları deneyebilirsiniz.\n"
         "4. Erişim anahtarının süresi (30 dk) dolunca `POST /api/auth/refresh/` uç noktasını gövdesi boş "

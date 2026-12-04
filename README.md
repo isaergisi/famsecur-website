@@ -2,10 +2,10 @@
 
 **Müdahale etmeden aileni koru.**
 
-FamSecur'un tanıtım sitesi, ebeveyn paneli ve yönetim paneli. Proje aynı zamanda
-*Web Tabanlı Teknolojiler* dersi dönem sonu projesidir: birbirinden ayrı bir
-REST API (Django REST Framework) ve bu API'yi kullanan bir web istemcisinden
-(React) oluşur.
+FamSecur'un web tarafı: tanıtım sitesi, ebeveyn paneli ve yönetim paneli. İki
+ayrı uygulamadan oluşur: Django REST Framework ile yazılmış bir REST API
+(`backend/`, Django 5.2/6) ve bu API'yi kullanan React istemcisi (`frontend/`,
+React 19 + Vite + React Router).
 
 FamSecur, ev ağında DNS/router seviyesinde çalışan, gizlilik odaklı bir aile
 internet kalkanıdır. Kumar/bahis, yetişkin içerik, uyuşturucu, oltalama ve
@@ -29,29 +29,6 @@ açıklar. Bu site ebeveynin:
 
 sağlar. Yöneticiler ise kullanıcıları, iletişim taleplerini, SSS içeriğini ve
 tüm ailelerde geçerli tehdit istihbaratı kaynaklarını yönetir.
-
-## Ödev şartlarının karşılanması
-
-| Şart | Karşılandığı yer |
-| --- | --- |
-| Backend REST API | `backend/` — Django 5.2/6 + Django REST Framework |
-| CRUD işlemleri | Cihaz, beyaz liste, engel listesi, SSS, iletişim talebi, tehdit kaynağı, kullanıcı (yönetici) için tam CRUD; politika ve aile için okuma/güncelleme; olaylar için okuma/silme; onaylar için okuma/verme/geri alma; abonelik iptali ve geri alınması |
-| Veritabanı, kalıcı veri | SQLite (Django ORM, migration'lar `*/migrations/`) |
-| HTTP metotları | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |
-| HTTP durum kodları | 200, 201, 204, 400, 401, 403, 404, 405, 409, 429, 502 |
-| Anlamlı hata mesajları | Tüm hatalar `{"detail": "...", "errors": {alan: [mesaj]}}` biçiminde Türkçe döner (`config/exceptions.py`) |
-| İş kuralları backend'de | Karar motoru, aile bazlı veri izolasyonu, politika kuralları, olay saklama süresi (`shield/services.py`, `shield/serializers.py`) |
-| Kayıt ve giriş | `POST /api/auth/register/`, `POST /api/auth/login/`, `POST /api/auth/logout/` |
-| Kimlik doğrulama ve yetkilendirme | JWT (access + refresh), rol bazlı yetki: `parent` / `admin` (`accounts/permissions.py`) |
-| Frontend ayrı uygulama | `frontend/` — React 19 + Vite + React Router |
-| Frontend okuma/ekleme/güncelleme/silme | Ebeveyn ve yönetim panelindeki tüm sayfalar |
-| Hata ve başarı durumlarını gösterme | Alan bazlı form hataları, uyarı kutuları, bildirim (toast) mesajları |
-| Oturum yönetimi | Erişim anahtarı bellekte, yenileme anahtarı `HttpOnly` çerezde; süresi dolan erişim anahtarı otomatik yenilenir, yenilenemezse oturum kapatılır (`src/api.js`, bkz. [Oturum yönetimi](#oturum-yönetimi)) |
-| En az 5 veri modeli | 12 model (aşağıda) |
-| Basit CRUD'dan öte | Açıklanabilir risk puanlamalı alan adı karar motoru, 60.000+ alan adlık, kaynağından güncellenen resmî kumar havuzu, kendi eğittiğimiz yapay zekâ risk modeli (uyarı eşiğinde %92,6 test doğruluğu) |
-| API dokümantasyonu | Swagger arayüzü `http://127.0.0.1:8000/api/docs/` (koddan otomatik üretilir, JWT ile denenebilir) |
-| REST uç noktaları | 36 adres (`config/urls.py` ve router; API belgesi adresleri hariç), aşağıdaki tabloda |
-| Testler | 80 test, 5 dosya (`backend/tests/`): API 29, güvenlik 22, paketler 16, kumar kaynakları 10, yetişkin içerik kaynakları 3 |
 
 ## Veri modelleri
 
@@ -130,13 +107,50 @@ Tüm uç noktaların Türkçe açıklamalı, tarayıcıdan denenebilir belgesi b
 | `http://127.0.0.1:8000/api/redoc/` | ReDoc: okunması kolay belge görünümü |
 | `http://127.0.0.1:8000/api/schema/` | OpenAPI 3 şeması (Postman'e içe aktarılabilir) |
 
-Kilitli uç noktaları denemek için: `POST /api/auth/login/` ile demo hesabıyla
-giriş yapın, yanıttaki `access` değerini kopyalayıp sağ üstteki **Authorize**
+Kilitli uç noktaları denemek için: `POST /api/auth/login/` ile giriş yapın
+(geliştirmede demo hesaplarından biriyle), yanıttaki `access` değerini kopyalayıp sağ üstteki **Authorize**
 düğmesine yapıştırın. 30 dakika sonra erişim anahtarının süresi dolunca
 `POST /api/auth/refresh/` uç noktasını gövdesi `{}` olarak çalıştırın; yenileme
 anahtarı girişte tarayıcıya çerez olarak kaydedildiği için kendiliğinden gider.
 Dönen yeni `access` değerini tekrar **Authorize**'a yapıştırın. Belge
 `drf-spectacular` ile koddan otomatik üretilir; internet bağlantısı olmadan da açılır.
+
+Belge **üretimde varsayılan olarak kapalıdır**: `DEBUG` kapalıyken bu üç adres
+404 döner. Açmak için `FAMSECUR_API_DOCS` ortam değişkenini kullanın:
+
+| `FAMSECUR_API_DOCS` | Davranış |
+| --- | --- |
+| (tanımsız) | `DEBUG` açıksa herkese açık, kapalıysa belge yok (404) |
+| `public` | Herkese açık |
+| `admin` | Yalnızca yönetici (`role=admin`); diğer herkes 403 alır |
+| `off` | Her durumda kapalı (404) |
+
+Geçersiz bir değer verilirse sunucu açılışta hata vererek durur. `admin`
+modunda Swagger ve ReDoc tarayıcıda açıldığı için JWT başlığı gönderilmez; bu
+yüzden yönetici önce `/django-admin/` adresinden giriş yapar, aynı tarayıcıda
+açılan Django oturumuyla `/api/docs/` ve `/api/redoc/` açılır (giriş
+yapılmamışsa sayfa giriş bağlantısı gösterir). `/django-admin/` girişi
+hesabın `is_staff` olmasını ister; `createsuperuser` ile açılan yöneticilerde
+bu zaten açıktır. curl veya Postman gibi istemciler `/api/schema/` adresini
+yönetici hesabının JWT erişim anahtarıyla (`Authorization: Bearer ...`) da
+alabilir. Üretimde belgenin açıklamasında demo hesap bilgileri yer almaz.
+
+### Hata biçimi
+
+Tüm hatalar aynı biçimde ve Türkçe döner (`config/exceptions.py`):
+
+```json
+{"detail": "Gönderilen veriler geçersiz.", "errors": {"email": ["Bu alan zorunlu."]}}
+```
+
+`detail` kullanıcıya gösterilecek özet, `errors` alan bazlı mesajlardır (alan
+hatası yoksa `{}`). Arayüz `errors` içindeki mesajları ilgili form alanının
+altında, diğer hataları uyarı kutusu veya bildirim (toast) olarak gösterir.
+
+Kullanılan HTTP durum kodları: 200, 201, 204, 400 (geçersiz veri), 401 (giriş
+yok veya anahtar geçersiz), 403 (yetki yok), 404 (kayıt yok ya da başka bir
+aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
+çakışıyor), 429 (hız sınırı), 502 (tehdit kaynağı adresinden güncellenemedi).
 
 ### Oturum yönetimi
 
@@ -151,6 +165,9 @@ Dönen yeni `access` değerini tekrar **Authorize**'a yapıştırın. Belge
 - **Sayfa yenilenince** arayüz `POST /api/auth/refresh/` çağırır; çerez geçerliyse
   yeni erişim anahtarı alınır ve oturum geri gelir. Bütün istekler
   `credentials: "include"` ile gider.
+- **Erişim anahtarının süresi dolunca** bir istek 401 alırsa arayüz anahtarı
+  bir kez yenileyip isteği tekrarlar; yenilenemezse oturum kapatılır
+  (`frontend/src/api.js`).
 - **Her yenilemede** kullanılan yenileme anahtarı kara listeye alınır, yenisi
   çereze yazılır (`ROTATE_REFRESH_TOKENS` + `BLACKLIST_AFTER_ROTATION`). Eski
   bir anahtar tekrar kullanılırsa 401 döner.
@@ -510,6 +527,11 @@ filtresi bu sayede tüm listelerde çalışır.
 
 ### Demo hesapları (`seed_demo` sonrası)
 
+Bu hesaplar **yalnızca geliştirme ortamı içindir**; şifreleri herkese açıktır.
+`seed_demo` ve `seed_families` komutları `DEBUG` kapalıyken (üretimde) hesap
+oluşturmadan hata verip durur. Bilerek çalıştırmak için `--force` gerekir ve
+komut uyarı yazar.
+
 | Rol | E-posta | Şifre |
 | --- | --- | --- |
 | Yönetici | `admin@famsecur.com` | `Admin.12345` |
@@ -519,7 +541,10 @@ filtresi bu sayede tüm listelerde çalışır.
 
 `DJANGO_DEBUG=0`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` ve
 `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın. Demo şifrelerini
-kullanmayın.
+kullanmayın: `seed_demo` ve `seed_families` üretimde `--force` olmadan
+çalışmaz. API belgesi (`/api/schema/`, `/api/docs/`, `/api/redoc/`) üretimde
+varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
+`FAMSECUR_API_DOCS=admin` verin (bkz. [API uç noktaları](#api-uç-noktaları)).
 
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
@@ -528,6 +553,7 @@ kullanmayın.
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
 | `DJANGO_SECURE_HSTS_SECONDS` | `3600` | HSTS süresi. Site HTTPS'te sorunsuz çalışınca kademeli artırın (ör. `86400`, sonra `31536000`) |
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
+| `FAMSECUR_API_DOCS` | (yok) | API belgesi kime açık: `public`, `admin` (yalnızca yönetici) veya `off`. Tanımsızken `DEBUG` açıksa herkese açık, kapalıysa kapalı |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
 
 `DEBUG` kapalıyken ayrıca `SECURE_HSTS_INCLUDE_SUBDOMAINS`,
@@ -637,7 +663,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       test_api, test_security, test_packages, test_gambling_sources, test_adult_sources
+  tests/       96 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu

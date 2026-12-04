@@ -1,4 +1,4 @@
-"""Demo verisi: python manage.py seed_demo
+"""Demo verisi: python manage.py seed_demo  (yalnızca geliştirme; DEBUG kapalıyken --force ister)
 
 Bir yönetici, bir demo ebeveyn hesabı, cihazlar, beyaz liste, örnek engel
 olayları, SSS ve tehdit kaynakları oluşturur. Tekrar çalıştırmak güvenlidir.
@@ -6,7 +6,6 @@ olayları, SSS ve tehdit kaynakları oluşturur. Tekrar çalıştırmak güvenli
 
 from datetime import timedelta
 
-from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
@@ -16,6 +15,8 @@ from content.models import FAQ
 from shield.default_sources import ADULT_SOURCES, GAMBLING_SOURCES
 from shield.models import ConsentRecord, DailyDomainStat, Device, Family, ThreatSource
 from shield.services import check_domain
+
+from ._demo_guard import DemoDataCommand
 
 OFFICIAL_POOL_DESCRIPTION = (
     "Polonya Maliye Bakanlığı'nın resmî yasa dışı kumar sicili. Kaynak adresinden güncellenir; yalnızca tam alan "
@@ -52,11 +53,15 @@ SOURCES = [
 ]
 
 
-class Command(BaseCommand):
+class Command(DemoDataCommand):
     help = "Demo kullanıcıları, cihazlar, olaylar, SSS ve tehdit kaynakları oluşturur."
 
-    @transaction.atomic
     def handle(self, *args, **options):
+        self.check_environment(options["force"])
+        self.seed(*args, **options)
+
+    @transaction.atomic
+    def seed(self, *args, **options):
         admin, created = User.objects.get_or_create(
             email="admin@famsecur.com",
             defaults={"first_name": "FamSecur", "last_name": "Yönetici", "role": User.Role.ADMIN, "is_staff": True},
