@@ -2,11 +2,14 @@ import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth";
 import Logo from "./Logo";
+import usePageMeta from "./usePageMeta";
 
 export default function DashboardLayout({ title, links, switchLink }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  // Paneller arama motorlarında dizine eklenmez (robots.txt de taranmalarını engeller).
+  usePageMeta({ title, description: `FamSecur ${title.toLocaleLowerCase("tr-TR")}.`, index: false });
   return (
     <div className="dash">
       <aside id="panel-menu" className={open ? "dash-side open" : "dash-side"}>

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { LEGAL_UPDATED, PLANS, PLAN_ORDER, SUPPORT, TL, TRIAL_TERMS } from "../../site";
 
 const PLAN_SCOPE = {
@@ -9,7 +9,7 @@ const PLAN_SCOPE = {
 };
 
 export default function Terms() {
-  usePageTitle("Kullanım Koşulları");
+  usePageMeta();
   return (
     <section className="section page">
       <div className="container narrow legal">

@@ -1,8 +1,8 @@
 import { Link } from "react-router-dom";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 
 export default function NotFound() {
-  usePageTitle("Sayfa bulunamadı");
+  usePageMeta();
   return (
     <section className="section page">
       <div className="container narrow center">

@@ -3,10 +3,10 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../../auth";
 import Alert from "../../components/Alert";
 import Field from "../../components/Field";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 
 export default function Login() {
-  usePageTitle("Giriş");
+  usePageMeta();
   const { user, login } = useAuth();
   const navigate = useNavigate();
   const [form, setForm] = useState({ email: "", password: "" });

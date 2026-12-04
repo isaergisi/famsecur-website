@@ -4,7 +4,7 @@ import { fieldErrors } from "../../api";
 import { useAuth } from "../../auth";
 import Alert from "../../components/Alert";
 import Field from "../../components/Field";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { PLANS, PLAN_ORDER, TL, TRIAL_TERMS, planFromQuery } from "../../site";
 
 // Onay kutuları: hiçbiri önceden işaretli değildir (KVKK ve 6563 sayılı Kanun gereği).
@@ -33,7 +33,7 @@ function Consent({ name, form, setForm, error, optional = false, children }) {
 }
 
 export default function Register() {
-  usePageTitle("Kayıt ol");
+  usePageMeta();
   const { user, register } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
