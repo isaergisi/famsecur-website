@@ -7,7 +7,7 @@ import { api, asList } from "../../api";
 import Alert from "../../components/Alert";
 import DecisionResult from "../../components/DecisionResult";
 import useFetch from "../../components/useFetch";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { AI_METRICS, DATA_INVENTORY, DATA_NEVER, PLANS, SUPPORT, TL, TRIAL_TERMS, yearlySaving } from "../../site";
 import { CATEGORY_LABELS, formatDate } from "../../utils";
 
@@ -232,7 +232,7 @@ function LiveDemo() {
 }
 
 export default function Home() {
-  usePageTitle(null);
+  usePageMeta();
   const { data: sources } = useFetch("/threat-sources/");
   const { data: summary } = useFetch("/threat-sources/summary/");
   const lists = listSummary(sources, summary);
@@ -281,6 +281,7 @@ export default function Home() {
                 alt="Evde kanepede birlikte gülümseyen dört kişilik aile"
                 width="1200"
                 height="800"
+                fetchPriority="high"
               />
             </div>
           </div>
@@ -452,6 +453,7 @@ export default function Home() {
                 width="1100"
                 height="743"
                 loading="lazy"
+                decoding="async"
               />
             </div>
             <h3>Asla işlenmeyenler</h3>
@@ -535,6 +537,7 @@ export default function Home() {
               width="1100"
               height="733"
               loading="lazy"
+              decoding="async"
             />
           </div>
           <div className="cta-text">

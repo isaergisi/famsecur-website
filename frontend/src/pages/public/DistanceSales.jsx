@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { LEGAL_UPDATED, PLANS, PLAN_ORDER, SELLER, SUPPORT, TL, sellerField } from "../../site";
 
 function Info({ value }) {
@@ -7,7 +7,7 @@ function Info({ value }) {
 }
 
 export default function DistanceSales() {
-  usePageTitle("Ön Bilgilendirme Formu ve Mesafeli Satış Sözleşmesi");
+  usePageMeta();
   return (
     <section className="section page">
       <div className="container narrow legal">

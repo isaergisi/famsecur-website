@@ -530,6 +530,49 @@ WantedBy=timers.target
 
 `sudo systemctl enable --now famsecur-refresh.timer` ile etkinleştirin.
 
+## SEO ve yayın
+
+Herkese açık sayfalar (ana sayfa, SSS, iletişim, gizlilik, kullanım koşulları, mesafeli satış, açık rıza,
+kayıt, giriş) `npm run build` sırasında statik HTML olarak üretilir. Böylece JavaScript çalıştırmayan
+botlar ve WhatsApp/LinkedIn/X önizlemeleri de sayfanın gerçek metnini, başlığını ve görselini görür.
+
+- **Site adresi:** `frontend/.env` içindeki `VITE_SITE_URL` (varsayılan `https://famsecur.com`). Canonical,
+  `og:url`, `og:image`, JSON-LD, `sitemap.xml` ve `robots.txt`'deki bütün mutlak adresler buradan üretilir.
+- **Sayfa bilgileri:** Başlık, açıklama ve dizine eklenip eklenmeyeceği `frontend/src/seo.js` içindeki
+  `PAGES`'te tutulur. Sayfalar bunları `usePageMeta()` ile uygular; aynı bilgiler build'de HTML'e yazılır.
+  Yeni bir herkese açık rota eklerseniz `App.jsx`'in yanında `PAGES`'e de ekleyin.
+- **Dizine eklenmeyenler:** Kayıt, giriş, 404, `/panel` ve `/yonetim` sayfaları `noindex` alır.
+  `robots.txt` `/panel`, `/yonetim`, `/api/` ve `/django-admin/` yollarının taranmasını engeller.
+- **Fiyatlar (JSON-LD):** Üç paketin aylık ve yıllık fiyatları `frontend/src/site.js`'teki `PLANS`'tan
+  üretilir; fiyat değişince yalnızca orayı güncellemek yeterlidir.
+- **Prerender:** `vite build` sonrasında `src/entry-server.jsx` SSR olarak derlenir ve
+  `scripts/prerender.mjs` her sayfayı `react-dom/server` ile render eder. Ek bir eklenti veya tarayıcı
+  (Puppeteer) gerekmez ve rotalar `App.jsx`'te olduğu gibi kalır. API'den gelen bölümler (SSS, tehdit
+  kaynakları) yükleniyor hâliyle üretilir ve tarayıcıda dolar. Render sırasında React uyarı verirse build durur.
+
+`npm run build` sonrası `frontend/dist`:
+
+| Dosya | Ne için |
+| --- | --- |
+| `index.html`, `<sayfa>/index.html` | Herkese açık sayfalar (ör. `sss/index.html`) |
+| `spa.html` | `/panel` ve `/yonetim` altındaki her adres için içeriksiz uygulama kabuğu (`noindex`) |
+| `404.html` | Bilinmeyen adresler, HTTP 404 koduyla |
+| `robots.txt`, `sitemap.xml` | Arama motorları |
+
+`npm run preview` bu yönlendirmeyi yerelde taklit eder. Yayında web sunucusu da aynı kuralları uygulamalıdır.
+Örnek nginx ayarı:
+
+```nginx
+root /var/www/famsecur/dist;
+location /api/ { proxy_pass http://127.0.0.1:8000; }
+location ~ ^/(panel|yonetim)(/|$) { try_files /spa.html =404; }
+location / { try_files $uri $uri/index.html =404; }
+error_page 404 /404.html;
+```
+
+Yayından sonra Google Search Console'da alan adı mülkünü doğrulayın, `https://<alan-adı>/sitemap.xml`
+adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
+
 ## Proje yapısı
 
 ```
@@ -546,4 +589,7 @@ frontend/
   src/pages/public/     tanıtım sitesi, SSS, iletişim, giriş, kayıt
   src/pages/panel/      ebeveyn paneli
   src/pages/admin/      yönetim paneli
+  src/seo.js            sayfa başlıkları/açıklamaları, sitemap, robots ve JSON-LD üretimi
+  src/entry-server.jsx  build sırasında statik HTML üretimi için sunucu tarafı giriş
+  scripts/prerender.mjs herkese açık sayfaları dist'e HTML olarak yazar
 ```

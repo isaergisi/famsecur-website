@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { LEGAL_UPDATED, PLANS, SELLER, sellerField } from "../../site";
 
 export default function ExplicitConsent() {
-  usePageTitle("Aile Plus Açık Rıza Metni");
+  usePageMeta();
   return (
     <section className="section page">
       <div className="container narrow legal">

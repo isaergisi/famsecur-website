@@ -3,13 +3,13 @@ import { api, fieldErrors } from "../../api";
 import Alert from "../../components/Alert";
 import Field from "../../components/Field";
 import { Clock, Mail, MessageCircle } from "lucide-react";
-import usePageTitle from "../../components/usePageTitle";
+import usePageMeta from "../../components/usePageMeta";
 import { SUPPORT } from "../../site";
 
 const EMPTY = { name: "", email: "", topic: "demo", message: "" };
 
 export default function Contact() {
-  usePageTitle("İletişim");
+  usePageMeta();
   const [form, setForm] = useState(EMPTY);
   const [errors, setErrors] = useState({});
   const [error, setError] = useState("");
