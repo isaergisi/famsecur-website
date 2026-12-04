@@ -48,6 +48,10 @@ GAMBLING_SIGNALS = (
     "vikabet", "wonnodds", "wettenbet", "truvabet", "tipbet", "tempobet",
     "sekabet", "adiosbet", "xbet", "vdcasino", "parasino", "bet365",
     "betano", "betfair", "betway", "betwinner",
+    # Adında "bet", "bahis" veya "casino" geçmeyen Türk bahis markaları. Aralık 2026'da HaGeZi listesindeki
+    # numaralı aynalardan sinyallere yakalanmayan ~120 kaydın hepsi bu iki markaya aitti (5201casibom.com,
+    # meritking3201.com); 1 milyonluk popüler site listesinde meşru bir eşleşmeleri yok.
+    "casibom", "meritking",
 )
 
 # Tek başına güçlü yetişkin içerik göstergesi olan terimler ve özellikle talep
@@ -58,15 +62,43 @@ ADULT_HIGH_CONFIDENCE_SIGNALS = (
     "masturb", "orgasm", "hardcore", "striptease", "blowjob", "sakso",
     "seks", "bosal", "azgin", "azmak", "milf", "sikis", "sikmek",
     "7dk", "doeda", "badtv", "yetiskin", "cinsel",
+    # Türkçe "ifşa" (sızdırılmış görüntü) sitelerinin numaralı aynaları: turkifsa31.lat, ifsatube65.lat.
+    # Açık listelerdeki ve popüler site listesindeki ~80 eşleşmenin tamamı yetişkin içerikti.
+    "turkifsa", "ifsatube",
 )
 
 # Bu parçalar masum adlarda da görülebilir. Tek başına 35 puan üretir; ikinci
 # bir yetişkin sinyaliyle birlikte engel eşiğine ulaşır veya doğrulanmış domain
 # beslemesindeki kayıt üzerinden 100 puan alır.
+# "ifsa" İngilizce adların içinde de geçer (gifsandthelike, aifsabroad), bu yüzden tek başına engellemez.
 ADULT_AMBIGUOUS_SIGNALS = (
-    "sex", "teen", "31", "arzu", "webcam", "escort", "mature", "swinger",
+    "sex", "teen", "31", "arzu", "webcam", "escort", "mature", "swinger", "ifsa",
 )
 ADULT_SIGNALS = ADULT_HIGH_CONFIDENCE_SIGNALS + ADULT_AMBIGUOUS_SIGNALS
+
+# "escort" tek başına belirsizdir (Ford Escort, Escorts traktör, McDonald's "escort kids"). Türkçe bir
+# bağlamla, yani "bayan"/"kiz" ya da bir il veya büyük ilçe adıyla birlikte geçtiğinde Türkiye'deki ilan
+# sitelerine özgüdür (atasehirescortbayan.com, ankaraescorthot.com) ve yüksek güvenli sinyal sayılır.
+# Dört harften kısa adlar (van, muş, rize...) başka kelimelerin içinde de geçtiği için listede yok.
+ESCORT_TURKISH_CONTEXT = (
+    "bayan", "kiz",
+    # İller
+    "adana", "adiyaman", "afyon", "aksaray", "amasya", "ankara", "antalya", "ardahan", "artvin", "aydin",
+    "balikesir", "bartin", "batman", "bayburt", "bilecik", "bingol", "bitlis", "burdur", "bursa", "canakkale",
+    "cankiri", "corum", "denizli", "diyarbakir", "duzce", "edirne", "elazig", "erzincan", "erzurum", "eskisehir",
+    "gaziantep", "antep", "giresun", "gumushane", "hakkari", "hatay", "igdir", "isparta", "istanbul", "izmir",
+    "maras", "karabuk", "karaman", "kastamonu", "kayseri", "kilis", "kirikkale", "kirklareli", "kirsehir",
+    "kocaeli", "konya", "kutahya", "malatya", "manisa", "mardin", "mersin", "mugla", "nevsehir", "nigde",
+    "osmaniye", "sakarya", "samsun", "sanliurfa", "siirt", "sinop", "sirnak", "sivas", "tekirdag", "tokat",
+    "trabzon", "tunceli", "yalova", "yozgat", "zonguldak",
+    # Büyük ilçe ve semtler
+    "atasehir", "avcilar", "bagcilar", "bahcelievler", "bakirkoy", "besiktas", "beylikduzu", "beyoglu",
+    "esenyurt", "fatih", "halkali", "kadikoy", "kartal", "maltepe", "mecidiyekoy", "pendik", "sariyer",
+    "sirinevler", "sisli", "taksim", "umraniye", "uskudar", "gebze", "izmit", "cankaya", "eryaman",
+    "etimesgut", "kecioren", "sincan", "bornova", "karsiyaka", "nilufer", "osmangazi", "seyhan", "cukurova",
+    "mezitli", "kepez", "muratpasa", "konyaalti", "alanya", "bodrum", "fethiye", "marmaris", "kusadasi",
+    "cesme", "didim", "corlu",
+)
 
 # Açıklanabilir ilk katman: diğer kategorilerde yanlış pozitif riski daha
 # düşük puanlamayla denetlenir.
@@ -208,6 +240,13 @@ def analyze_domain(
                 score, reason = _signal_score(matching_label, word)
             scores[category] += score
             matches[category].append(reason)
+
+    if "escort" in domain:
+        context = next((word for word in ESCORT_TURKISH_CONTEXT if word in domain), None)
+        if context:
+            # Belirsiz "escort" (35) + Türkçe bağlam (40) = yüksek güvenli bir kelimeyle aynı puan (75).
+            scores["adult"] += 40
+            matches["adult"].append(f"adında Türkçe ilan kalıbıyla birlikte \"escort\" geçiyor (escort + {context})")
 
     tld = domain.rsplit(".", 1)[-1]
     if tld in RISKY_TLDS:

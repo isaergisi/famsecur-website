@@ -4,8 +4,8 @@ Desteklenen adresler:
 - USOM / Siber Güvenlik Başkanlığı (usom.gov.tr, siberguvenlik.gov.tr): resmî
   API'den kaynağın kategorisine uyan kayıtlar alınır, eski kayıtlara eklenir.
 - Diğer her adres: düz metin liste (satır başına bir alan adı, "0.0.0.0 alan-adi.com"
-  biçiminde hosts dosyası veya URL) ya da XML sicil (ör. Polonya Maliye Bakanlığı kumar sicili,
-  <AdresDomeny> etiketleri). Gelen liste eskisinin yerine geçer.
+  biçiminde hosts dosyası, URL veya AdGuard/uBlock "||alan-adi.com^" kuralı) ya da XML sicil
+  (ör. Polonya Maliye Bakanlığı kumar sicili, <AdresDomeny> etiketleri). Gelen liste eskisinin yerine geçer.
 
 Çekme başarısız olursa eski liste olduğu gibi korunur, hata kaynağa yazılır.
 """
@@ -18,10 +18,12 @@ import ssl
 import tarfile
 import time
 from datetime import timedelta
+from functools import lru_cache
 from urllib.parse import urlencode, urlparse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import tldextract
 from django.utils import timezone
 
 from .classifier import OFFICIAL_SOURCE_NAME, normalize_domain
@@ -37,6 +39,8 @@ UT1_HOSTS = {"dsi.ut-capitole.fr", "dsi.univ-tlse1.fr"}
 UT1_DOWNLOAD = "https://dsi.ut-capitole.fr/blacklists/download/{name}.tar.gz"
 UT1_CATEGORIES = {"gambling": "gambling", "drogue": "drugs", "phishing": "phishing", "malware": "malware"}
 XML_DOMAIN_RE = re.compile(r"<AdresDomeny>\s*([^<\s]+)\s*</AdresDomeny>", re.IGNORECASE)
+# Reklam engelleyici listelerinde DNS'e karşılık gelen tek kural: alan adının tamamını engelleyen "||alan-adi.com^".
+ADBLOCK_DOMAIN_RE = re.compile(r"^\|\|([a-z0-9.-]+)\^$")
 MAX_BYTES = 50 * 1024 * 1024
 # Resmî kumar sicili ~60.000 kayıtlık büyük bir XML; yavaş yanıt verebilir.
 DEFAULT_TIMEOUT = 180
@@ -62,7 +66,11 @@ def _ssl_context():
 def _download(url: str, timeout: int) -> bytes:
     request = Request(url, headers={"User-Agent": "FamSecur/1.0", "Accept": "*/*"})
     with urlopen(request, timeout=timeout, context=_ssl_context()) as response:
-        return response.read(MAX_BYTES)
+        data = response.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        # Yarıda kesilen bir liste son satırı bozuk okur (ör. "ornek.com.tr" → "ornek.co"); hiç almamak daha güvenli.
+        raise ValueError(f"Liste {MAX_BYTES // (1024 * 1024)} MB sınırını aşıyor; liste değiştirilmedi.")
+    return data
 
 
 def _get(url: str, timeout: int) -> bytes:
@@ -99,7 +107,7 @@ def fetch_usom(category: str, days: int = 30, max_criticality: int = 4, timeout:
                 if str(item.get("desc", "")) not in codes or not isinstance(level, int) or level > max_criticality:
                     continue
                 domain = hostname(str(item.get("url", "")))
-                if DOMAIN_RE.match(domain):
+                if DOMAIN_RE.match(domain) and not is_public_suffix(domain):
                     found.add(domain)
             if page >= int(payload.get("pageCount") or 0):
                 break
@@ -107,8 +115,39 @@ def fetch_usom(category: str, days: int = 30, max_criticality: int = 4, timeout:
     return found
 
 
+def _is_page_rule(line: str) -> bool:
+    """Reklam engelleyici (AdGuard/uBlock) listesinde DNS karşılığı olmayan bir kural mı?
+
+    Bilinçli olarak atlananlar:
+    - "@@" istisnaları (izin verir, engellemez),
+    - "##", "#$#", "#@#", "$$" gibi görünüm/betik kuralları: adı geçen siteyi engellemez, o sitedeki reklamı
+      gizler. Ör. "nesine.com#$#.modal { ... }" alan adı sayılsaydı reklamı temizlenen haber ve spor siteleri
+      de engellenirdi,
+    - "|", "/", "^" ile başlayan adres/yol kuralları ve "[$domain=...]" gibi seçenekli kurallar.
+    "*", yol veya seçenek ("$third-party") taşıyan "||" kuralları da ADBLOCK_DOMAIN_RE'ye uymadığı için atlanır:
+    DNS tek bir alan adına karar verir, genişletilmeye çalışılırsa ilgisiz siteler yakalanır.
+    """
+    if line.startswith(("@@", "[", "|", "/", "^")):
+        return True
+    head = line.split(None, 1)[0]
+    return "#" in head or "$$" in head
+
+
+@lru_cache(maxsize=1)
+def _suffix_extractor():
+    # Paketle gelen Public Suffix List anlık görüntüsü (internetten indirilmez); yalnızca ICANN sonekleri.
+    return tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=False)
+
+
+def is_public_suffix(domain: str) -> bool:
+    """"com.tr", "gov.tr", "co.uk" gibi bir sonek mi? Böyle bir kayıt alt alan adı eşleşmesiyle o uzantıdaki
+    bütün siteleri engellerdi; bozuk ya da hatalı güncellenen bir listede bile kabul edilmez."""
+    return not _suffix_extractor()(domain).domain
+
+
 def parse_list(text: str) -> set[str]:
-    """Düz metin, hosts dosyası ("0.0.0.0 alan-adi.com") veya XML sicilden alan adlarını çıkarır.
+    """Düz metin, hosts dosyası ("0.0.0.0 alan-adi.com"), reklam engelleyici listesi ("||alan-adi.com^")
+    veya XML sicilden alan adlarını çıkarır.
 
     Yetişkin içerik listeleri bir milyona yakın satır içerdiğinden yalın alan adı satırları URL
     ayrıştırıcısına sokulmadan işlenir; yalnızca "/" veya ":" içeren değerler URL olarak çözülür.
@@ -119,7 +158,15 @@ def parse_list(text: str) -> set[str]:
     else:
         candidates = []
         for line in text.splitlines():
-            if line.lstrip().startswith(("!", ";")):
+            line = line.strip()
+            if not line or line.startswith(("!", ";", "#")):
+                continue
+            if line.startswith("||"):
+                rule = ADBLOCK_DOMAIN_RE.match(line.lower())
+                if rule:
+                    candidates.append(rule.group(1))
+                continue
+            if _is_page_rule(line):
                 continue
             parts = line.split("#", 1)[0].split()
             if parts:
@@ -129,12 +176,15 @@ def parse_list(text: str) -> set[str]:
     match = DOMAIN_RE.match
     for value in candidates:
         if "/" in value or ":" in value:
-            domain = hostname(value)
+            try:
+                domain = hostname(value)
+            except ValueError:  # ör. "http://[bozuk" gibi çözülemeyen adres; tek satır tüm listeyi düşürmesin
+                continue
         else:
             domain = value.strip().lower().rstrip(".")
         if domain.startswith("*."):
             domain = domain[2:]
-        if match(domain):
+        if match(domain) and not is_public_suffix(domain):
             domains.add(domain)
     return domains
 

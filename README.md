@@ -326,22 +326,41 @@ python manage.py seed_families
 
 ### Tehdit kaynaklarını otomatik güncellemek (internet gerekir)
 
-Yedi kaynak adresinden otomatik güncellenir:
+Sekiz kaynak adresinden otomatik güncellenir:
 
 | Kaynak | İçerik |
 | --- | --- |
 | Resmî Kumar Alan Adı Havuzu | Polonya Maliye Bakanlığı yasa dışı kumar sicili (`/api/Register`, XML) |
+| HaGeZi Gambling | ~690 bin kumar sitesi, günde birkaç kez güncellenir; Türk bahis sitelerinin numaralı aynalarını (jojobet, matbet, casibom…) izler. Lisans: GPL-3.0 |
+| Turk-AdFilter Bahis Kalkanı | Türkiye'ye yönelik yasa dışı bahis siteleri, yerli liste, her gün güncellenir. Reklam engelleyici biçimi; yalnızca `\|\|alan-adi.com^` kuralları alınır. Lisans: GPL-3.0 |
 | USOM Zararlı Bağlantılar | Siber Güvenlik Başkanlığı'nın herkese açık API'si; son 30 gün, kritiklik 1-4 |
 | UT1 Kara Listeleri | Toulouse Capitole Üniversitesi; kumar, uyuşturucu, oltalama, zararlı yazılım (kayıt bazlı kategori). UT1'in yetişkin arşivi milyonlarca kayıt olduğu için alınmaz |
-| Block List Project (yetişkin içerik) | ~950 bin yetişkin site, düz liste. Lisans: Unlicense |
 | OISD NSFW | ~430 bin yetişkin site, her gün güncellenir. Lisans: GPL-3.0 |
 | HaGeZi NSFW | ~100 bin yetişkin site, elle denetlenir. Lisans: GPL-3.0 |
 | StevenBlack Hosts (yetişkin içerik) | ~77 bin yetişkin site, hosts (`0.0.0.0 alan-adi.com`) biçimi. Lisans: MIT |
 
-Dört yetişkin içerik listesi birlikte ~1,13 milyon tekil alan adı verir (Aralık 2026).
-Listeler depoya kopyalanmaz, ilk güncellemede indirilir (~45 MB). Bellekte tutulan
-eşleme için sunucu süreci yaklaşık 300-500 MB RAM kullanır (ilk yükleme ~1 sn); DNS kararı listeler
-yüklendikten sonra sorgu başına birkaç milisaniyedir.
+Aralık 2026 ölçümü: üç yetişkin içerik listesi ~530 bin, iki kumar listesi ~690 bin tekil alan adı verir
+(tüm kaynaklarla ~1,25 milyon). Listeler depoya kopyalanmaz, ilk güncellemede indirilir (~24 MB, ~25 sn).
+Bellekte tutulan eşleme ve yönetim panelindeki tekil liste için sunucu süreci yaklaşık 400-500 MB RAM kullanır
+(ilk yükleme ~2 sn); DNS kararı listeler yüklendikten sonra sorgu başına 0,1 milisaniyenin altındadır.
+
+Yasal bayiler (nesine, bilyoner, misli, oley, tuttur) HaGeZi'de de yer aldığı için kumar kategorisi
+açıkken engellenir; HaGeZi'deki birkaç spor/haber sitesi (ör. flashscore.fr, 365scores.com) ve tek tük
+hatalı kayıt (ör. bestbuy.ca) için ebeveyn beyaz listeyi kullanır. Liste ayrıştırıcı güvenlik için
+`com.tr`, `gov.tr` gibi uzantı kayıtlarını, reklam engelleyici görünüm kurallarını (`site.com##...`) ve
+50 MB'ı aşan dosyaları almaz.
+
+**Değerlendirilip eklenmeyen kaynaklar (Aralık 2026):**
+
+| Kaynak | Neden eklenmedi |
+| --- | --- |
+| Block List Project porn / gambling | Temmuz 2026'dan beri güncellenmiyor. Yetişkin listesi ~600 bin doğrulanmamış kayıt ekler ve anahtar kelimeyle derlendiği için meşru Türk sitelerini içerir (adında "gay" geçtiği için 400'ü aşkın "gayrimenkul" emlak sitesi, bir k12.tr okul sitesi). Türkçe kısmındaki asıl katkı (escort + şehir, "ifşa" aynaları) classifier'a kalıp olarak eklendi; bu kalıplar yalnızca o listede bulunan 367 Türkçe yetişkin alan adının 347'sini yakalar; 1 milyonluk popüler site listesinde ekledikleri 73 engelin hepsi yetişkin veya bahis sitesi |
+| Turk-AdFilter hosts.txt | 1.424 kaydın çoğu reklam/izleyici (google-analytics, doubleclick, csi.gstatic.com); kumar kategorisinde siteleri bozar. Bahis kayıtlarının neredeyse tamamı HaGeZi, Bahis Kalkanı veya kelime sinyalleriyle zaten engelleniyor |
+| orhan-pihole-kumar-engel | 83 kayıt, Kasım 2025'ten beri güncellenmiyor; kayıtları (pin-up.com hariç) HaGeZi'de veya kelime sinyallerinde zaten var |
+| berkaygediz universal-blocklist | Kategoriler karışık, kayıt bazında ayrılamıyor |
+| USOM GitHub aynası | USOM verisi zaten resmî API'den doğrudan alınıyor; ayna eski ve ölü kayıtlarla ~480 bin satır |
+| chadmayfield, PornAway, Sinfonietta | Bakımsız veya mevcut listelere yeni kayıt eklemiyor |
+| HaGeZi Gambling medium/mini | Yalnızca popüler site listelerindeki alan adlarını içerir; Türk bahis aynalarının ~%88'ini kaçırır |
 
 **Her gün otomatik:** Sunucu çalışırken arka planda saatte bir uyanan bir görev
 (`shield/scheduler.py`), son başarılı güncellemesinin üzerinden 24 saat geçen
