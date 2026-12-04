@@ -65,7 +65,7 @@ METRICS_PATH = MODEL_DIR / "metrics.json"
 
 GAMBLING_FEED = ML_DIR.parent / "shield" / "feeds" / "poland_official_gambling_domains_20260723.txt"
 SOURCES = {
-    # Riskli: yetişkin içerik ve kumar listeleri (The Block List Project, MIT lisansı)
+    # Riskli: yetişkin içerik ve kumar listeleri (The Block List Project, Unlicense / kamu malı)
     "adult": ("https://raw.githubusercontent.com/blocklistproject/Lists/master/porn.txt", DATA_DIR / "adult_porn.txt"),
     "gambling": ("https://raw.githubusercontent.com/blocklistproject/Lists/master/gambling.txt", DATA_DIR / "gambling_blp.txt"),
     # Temiz: dünyada en çok sorgulanan 1 milyon alan adı (Cisco Umbrella)

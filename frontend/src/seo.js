@@ -50,6 +50,12 @@ export const PAGES = {
     description: "Aile Plus paketindeki günlük site özeti için açık rıza metni: hangi verilerin işlendiği, saklama süresi ve rızanın geri alınması.",
     index: true,
   },
+  "/kaynaklar": {
+    title: "Kaynaklar ve lisanslar",
+    description:
+      "FamSecur'un kullandığı engel listelerinin ve yapay zekâ eğitim verisinin sahipleri, bağlantıları, lisansları ve ne için kullanıldıkları.",
+    index: true,
+  },
   "/kayit": {
     title: "Kayıt ol",
     description: "FamSecur hesabınızı oluşturun, paketinizi seçin ve 7 gün ücretsiz deneyin.",

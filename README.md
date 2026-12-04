@@ -35,46 +35,77 @@ tüm ailelerde geçerli tehdit istihbaratı kaynaklarını yönetir.
 | Şart | Karşılandığı yer |
 | --- | --- |
 | Backend REST API | `backend/` — Django 5.2/6 + Django REST Framework |
-| CRUD işlemleri | Cihaz, beyaz liste, SSS, iletişim talebi, tehdit kaynağı, kullanıcı (yönetici) için tam CRUD; politika ve aile için okuma/güncelleme; olaylar için okuma/silme |
+| CRUD işlemleri | Cihaz, beyaz liste, engel listesi, SSS, iletişim talebi, tehdit kaynağı, kullanıcı (yönetici) için tam CRUD; politika ve aile için okuma/güncelleme; olaylar için okuma/silme; onaylar için okuma/verme/geri alma; abonelik iptali ve geri alınması |
 | Veritabanı, kalıcı veri | SQLite (Django ORM, migration'lar `*/migrations/`) |
 | HTTP metotları | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |
 | HTTP durum kodları | 200, 201, 204, 400, 401, 403, 404, 405, 409, 429, 502 |
 | Anlamlı hata mesajları | Tüm hatalar `{"detail": "...", "errors": {alan: [mesaj]}}` biçiminde Türkçe döner (`config/exceptions.py`) |
 | İş kuralları backend'de | Karar motoru, aile bazlı veri izolasyonu, politika kuralları, olay saklama süresi (`shield/services.py`, `shield/serializers.py`) |
-| Kayıt ve giriş | `POST /api/auth/register/`, `POST /api/auth/login/` |
+| Kayıt ve giriş | `POST /api/auth/register/`, `POST /api/auth/login/`, `POST /api/auth/logout/` |
 | Kimlik doğrulama ve yetkilendirme | JWT (access + refresh), rol bazlı yetki: `parent` / `admin` (`accounts/permissions.py`) |
 | Frontend ayrı uygulama | `frontend/` — React 19 + Vite + React Router |
 | Frontend okuma/ekleme/güncelleme/silme | Ebeveyn ve yönetim panelindeki tüm sayfalar |
 | Hata ve başarı durumlarını gösterme | Alan bazlı form hataları, uyarı kutuları, bildirim (toast) mesajları |
-| Oturum yönetimi | Anahtarlar `localStorage`'da; süresi dolan erişim anahtarı otomatik yenilenir, yenilenemezse oturum kapatılır (`src/api.js`) |
-| En az 5 veri modeli | 9 model (aşağıda) |
+| Oturum yönetimi | Erişim anahtarı bellekte, yenileme anahtarı `HttpOnly` çerezde; süresi dolan erişim anahtarı otomatik yenilenir, yenilenemezse oturum kapatılır (`src/api.js`, bkz. [Oturum yönetimi](#oturum-yönetimi)) |
+| En az 5 veri modeli | 12 model (aşağıda) |
 | Basit CRUD'dan öte | Açıklanabilir risk puanlamalı alan adı karar motoru, 60.000+ alan adlık, kaynağından güncellenen resmî kumar havuzu, kendi eğittiğimiz yapay zekâ risk modeli (uyarı eşiğinde %92,6 test doğruluğu) |
 | API dokümantasyonu | Swagger arayüzü `http://127.0.0.1:8000/api/docs/` (koddan otomatik üretilir, JWT ile denenebilir) |
-| Testler | 28 API testi (`backend/tests/test_api.py`) |
+| REST uç noktaları | 36 adres (`config/urls.py` ve router; API belgesi adresleri hariç), aşağıdaki tabloda |
+| Testler | 80 test, 5 dosya (`backend/tests/`): API 29, güvenlik 22, paketler 16, kumar kaynakları 10, yetişkin içerik kaynakları 3 |
 
 ## Veri modelleri
 
 | Model | Uygulama | Açıklama |
 | --- | --- | --- |
 | `User` | accounts | E-posta ile giriş yapan kullanıcı; `parent` veya `admin` rolü |
-| `Family` | shield | Ebeveynin koruduğu ev (kullanıcıyla bire bir) |
-| `Policy` | shield | Risk eşiği, engel biçimi, etkin kategoriler, olay saklama süresi |
-| `Device` | shield | Ailenin cihazları; cihaz bazında koruma açılıp kapatılabilir |
+| `Family` | shield | Ebeveynin koruduğu ev (kullanıcıyla bire bir); paket, ödeme dönemi, iptal talebi |
+| `Policy` | shield | Risk eşiği, engel biçimi, etkin kategoriler, olay saklama süresi, yapay zekâ ile otomatik engel |
+| `Device` | shield | Ailenin cihazları; cihaz bazında koruma ve günlük özete dahil olma açılıp kapatılabilir |
 | `WhitelistEntry` | shield | Ailenin izin verdiği alan adları (alt alan adları dâhil) |
-| `BlockEvent` | shield | Yalnızca engellenen istekler: alan adı, kategori, puan, gerekçe |
+| `BlockEntry` | shield | Ebeveynin elle engellediği alan adları (alt alan adları dâhil); her pakette çalışır |
+| `BlockEvent` | shield | Yalnızca riskli bulunan istekler: alan adı, kategori, puan, gerekçe; engellendi veya (Başlangıç paketinde) engellenmeden kaydedildi |
 | `ThreatSource` | shield | Yöneticinin yönettiği tehdit istihbaratı kaynağı ve alan adları |
+| `ConsentRecord` | shield | Kullanıcının onayladığı metin, sürümü, onay ve geri alma zamanı |
+| `DailyDomainStat` | shield | Aile Plus günlük özeti: gün, cihaz ve site başına sorgu ve gece (00.00-06.00) sorgu sayısı |
 | `FAQ` | content | Sitedeki sıkça sorulan sorular |
 | `ContactRequest` | content | Ziyaretçilerin demo/destek talepleri |
 
 ```mermaid
 erDiagram
     User ||--o| Family : sahip
+    User ||--o{ ConsentRecord : onaylar
     Family ||--|| Policy : uygular
     Family ||--o{ Device : içerir
     Family ||--o{ WhitelistEntry : izin verir
+    Family ||--o{ BlockEntry : engeller
     Family ||--o{ BlockEvent : kaydeder
+    Family ||--o{ DailyDomainStat : özetler
     Device |o--o{ BlockEvent : kaynağı
+    Device |o--o{ DailyDomainStat : kaynağı
 ```
+
+`ThreatSource`, `FAQ` ve `ContactRequest` diğer modellere bağlı değildir.
+
+## Paketler
+
+Üç paket vardır. Kimlikler backend'deki `Family.Plan` (`shield/models.py`) ile frontend'deki `PLANS`
+(`frontend/src/site.js`) arasında ortaktır; fiyatlar ve metinler yalnızca `site.js`'ten okunur. Kayıtta
+paket seçilmezse **Ebeveyn** paketi gelir. Üç pakette de ilk 7 gün ücretsizdir; fiyatlara KDV dâhildir.
+
+| Paket | Kimlik | Aylık | Yıllık | Kısaca |
+| --- | --- | --- | --- | --- |
+| Başlangıç | `izleme` | 100 TL | 1.099 TL | Riskli girişleri gösterir ama cihazı göstermez; yalnızca ailenin eklediği siteleri engeller |
+| Ebeveyn | `tam` | 149 TL | 1.490 TL | Riskli siteleri otomatik engeller, hangi cihazdan girildiğini gösterir; site elle de engellenebilir |
+| Aile Plus | `plus` | 199 TL | 2.099 TL | Ebeveyn paketinin tamamı ve açık rızayla ağdaki sitelerin günlük özeti |
+
+Paket kuralları `Family` modelinde tek yerde tutulur ve karar motoru, API ve panel bunları kullanır:
+
+- `auto_blocks`: Başlangıç paketinde otomatik engel yoktur. Riskli istekler engellenmeden `observed` olayı
+  olarak kaydedilir; yalnızca ailenin engel listesi (`BlockEntry`) uygulanır.
+- `shows_devices`: Başlangıç paketinde isteğin hangi cihazdan geldiği kaydedilmez.
+- `daily_summary_enabled`: Günlük özet (`/api/daily-summary/`) yalnızca Aile Plus'ta ve `plus_ozet` açık
+  rızası geri alınmamışsa çalışır. Rıza geri alınınca o ana kadarki `DailyDomainStat` kayıtları silinir.
+- Politikadaki "yapay zekâ ile otomatik engel" (`ai_auto_block`) Ebeveyn ve Aile Plus paketleri içindir.
 
 ## İş kuralları
 
@@ -153,27 +184,37 @@ Dönen yeni `access` değerini tekrar **Authorize**'a yapıştırın. Belge
 Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
+### Uç noktalar
+
+"Giriş" yazan uç noktalar oturum açmış her hesap için çalışır ve yalnızca o hesabın ailesine ait veriyi
+döndürür. Liste ve ayrıntı yolları ayrı sayılırsa `config/urls.py` ve router 36 adres tanımlar.
 
 | Metot | Yol | Yetki | Açıklama |
 | --- | --- | --- | --- |
 | POST | `/api/auth/register/` | Herkes | Kayıt; kullanıcı + erişim anahtarı döner, yenileme anahtarı çereze yazılır |
 | POST | `/api/auth/login/` | Herkes | Giriş; erişim anahtarı döner, yenileme anahtarı çereze yazılır |
-| POST | `/api/auth/refresh/` | Çerez | Erişim anahtarını yeniler (yenileme anahtarını döndürür) |
+| POST | `/api/auth/refresh/` | Çerez | Erişim anahtarını yeniler; yeni yenileme anahtarı çereze yazılır |
 | POST | `/api/auth/logout/` | Çerez | Yenileme anahtarını kara listeye alır, çerezi siler |
 | GET, PATCH | `/api/auth/me/` | Giriş | Profil |
 | POST | `/api/auth/change-password/` | Giriş | Şifre değiştirme |
-| GET, PATCH | `/api/family/` | Ebeveyn | Aile bilgisi ve özet |
-| GET, PUT, PATCH | `/api/policy/` | Ebeveyn | Koruma politikası |
-| GET, POST, PUT, PATCH, DELETE | `/api/devices/` | Ebeveyn | Cihazlar |
-| GET, POST, PUT, PATCH, DELETE | `/api/whitelist/` | Ebeveyn | Beyaz liste (`?search=`) |
-| GET, DELETE | `/api/events/` | Ebeveyn | Engel olayları (`?category=&device=&search=&page=`) |
-| GET | `/api/events/stats/` | Ebeveyn | Kategori, cihaz, gün bazlı istatistik |
-| DELETE | `/api/events/clear/` | Ebeveyn | Tüm olayları siler |
-| POST | `/api/check/` | Ebeveyn | Alan adını aile politikasıyla değerlendirir |
+| GET, PUT, PATCH | `/api/family/` | Giriş | Aile bilgisi ve özet |
+| GET, PUT, PATCH | `/api/policy/` | Giriş | Koruma politikası |
+| GET, POST, PUT, PATCH, DELETE | `/api/devices/` | Giriş | Cihazlar |
+| GET, POST, PUT, PATCH, DELETE | `/api/whitelist/` | Giriş | Beyaz liste (`?search=`) |
+| GET, POST, PUT, PATCH, DELETE | `/api/blocklist/` | Giriş | Ailenin engel listesi (`?search=`), her pakette |
+| GET, DELETE | `/api/events/` | Giriş | Engel olayları (`?category=&action=&device=&search=&page=`) |
+| GET | `/api/events/stats/` | Giriş | Kategori, cihaz, gün bazlı istatistik ve haftalık özet |
+| DELETE | `/api/events/clear/` | Giriş | Tüm olayları siler |
+| POST | `/api/check/` | Giriş | Alan adını aile politikasıyla değerlendirir |
+| GET, POST | `/api/consents/` | Giriş | Onay geçmişi; `plus_ozet` ve `ticari_ileti` açık rızasını verme / geri alma |
+| POST, DELETE | `/api/subscription/cancel/` | Giriş | Aboneliği iptal eder / iptal talebini geri alır |
+| GET | `/api/daily-summary/` | Giriş (Aile Plus + açık rıza) | Günlük özet (`?day=YYYY-AA-GG`); paket veya rıza yoksa 403 |
 | POST | `/api/analyze/` | Herkes | Sitedeki canlı demo (kayıt tutmaz) |
 | GET / POST, PUT, PATCH, DELETE | `/api/faqs/` | Herkes / Yönetici | SSS |
-| POST / GET, PUT, PATCH, DELETE | `/api/contact-requests/` | Herkes / Yönetici | İletişim talepleri |
-| GET / POST, PUT, PATCH, DELETE | `/api/threat-sources/` | Herkes / Yönetici | Tehdit kaynakları |
+| POST / GET, PUT, PATCH, DELETE | `/api/contact-requests/` | Herkes / Yönetici | İletişim talepleri (`?status=`) |
+| GET / POST, PUT, PATCH, DELETE | `/api/threat-sources/` | Herkes / Yönetici | Tehdit kaynakları (herkes yalnızca aktif olanları görür) |
+| GET | `/api/threat-sources/summary/` | Herkes | Tekilleştirilmiş engelli alan adı sayısı |
+| POST | `/api/threat-sources/{id}/refresh/` | Yönetici | Kaynağı adresinden şimdi günceller; başarısızsa 502 |
 | GET, POST, PATCH, DELETE | `/api/admin/users/` | Yönetici | Kullanıcı yönetimi (var olan hesapta yalnızca aktif/pasif) |
 | GET | `/api/admin/stats/` | Yönetici | Platform istatistikleri |
 | GET | `/api/admin/blocked-domains/` | Yönetici | Listelerdeki engelli alan adları (`?search=&category=&source=&page=`, sayfa başına 50, arama en az 2 karakter) |
@@ -401,16 +442,24 @@ python manage.py seed_families
 
 Sekiz kaynak adresinden otomatik güncellenir:
 
-| Kaynak | İçerik |
-| --- | --- |
-| Resmî Kumar Alan Adı Havuzu | Polonya Maliye Bakanlığı yasa dışı kumar sicili (`/api/Register`, XML) |
-| HaGeZi Gambling | ~690 bin kumar sitesi, günde birkaç kez güncellenir; Türk bahis sitelerinin numaralı aynalarını (jojobet, matbet, casibom…) izler. Lisans: GPL-3.0 |
-| Turk-AdFilter Bahis Kalkanı | Türkiye'ye yönelik yasa dışı bahis siteleri, yerli liste, her gün güncellenir. Reklam engelleyici biçimi; yalnızca `\|\|alan-adi.com^` kuralları alınır. Lisans: GPL-3.0 |
-| USOM Zararlı Bağlantılar | Siber Güvenlik Başkanlığı'nın herkese açık API'si; son 30 gün, kritiklik 1-4 |
-| UT1 Kara Listeleri | Toulouse Capitole Üniversitesi; kumar, uyuşturucu, oltalama, zararlı yazılım (kayıt bazlı kategori). UT1'in yetişkin arşivi milyonlarca kayıt olduğu için alınmaz |
-| OISD NSFW | ~430 bin yetişkin site, her gün güncellenir. Lisans: GPL-3.0 |
-| HaGeZi NSFW | ~100 bin yetişkin site, elle denetlenir. Lisans: GPL-3.0 |
-| StevenBlack Hosts (yetişkin içerik) | ~77 bin yetişkin site, hosts (`0.0.0.0 alan-adi.com`) biçimi. Lisans: MIT |
+| Kaynak | İçerik | Lisans |
+| --- | --- | --- |
+| Resmî Kumar Alan Adı Havuzu | Polonya Maliye Bakanlığı yasa dışı kumar sicili (`/api/Register`, XML) | Doğrulanamadı |
+| HaGeZi Gambling | ~690 bin kumar sitesi, günde birkaç kez güncellenir; Türk bahis sitelerinin numaralı aynalarını (jojobet, matbet, casibom…) izler | GPL-3.0 |
+| Turk-AdFilter Bahis Kalkanı | Türkiye'ye yönelik yasa dışı bahis siteleri, yerli liste, her gün güncellenir. Reklam engelleyici biçimi; yalnızca `\|\|alan-adi.com^` kuralları alınır | GPL-3.0 |
+| USOM Zararlı Bağlantılar | Siber Güvenlik Başkanlığı'nın herkese açık API'si; son 30 gün, kritiklik 1-4 | Doğrulanamadı |
+| UT1 Kara Listeleri | Toulouse Capitole Üniversitesi; kumar, uyuşturucu, oltalama, zararlı yazılım (kayıt bazlı kategori). UT1'in yetişkin arşivi milyonlarca kayıt olduğu için alınmaz | Doğrulanamadı (Creative Commons, türü ve sürümü belirtilmemiş) |
+| OISD NSFW | ~430 bin yetişkin site, her gün güncellenir | GPL-3.0 |
+| HaGeZi NSFW | ~100 bin yetişkin site, elle denetlenir | GPL-3.0 |
+| StevenBlack Hosts (yetişkin içerik) | ~77 bin yetişkin site, hosts (`0.0.0.0 alan-adi.com`) biçimi | MIT (derleme); alt listeler MIT ve CC BY 4.0 |
+
+Kaynakların sahibi, bağlantısı, lisansı ve kullanım amacı `frontend/src/site.js` içindeki `SOURCES`
+(yapay zekâ eğitim verisi için `AI_TRAINING_SOURCES`) dizisinde tek yerde tutulur ve sitede herkese açık
+**Kaynaklar ve lisanslar** sayfasında (`/kaynaklar`) gösterilir. Bu tablodaki lisans sütunu oradan
+kopyalanmıştır; lisans bilgisi değişirse önce `SOURCES` güncellenir. Lisanslar Aralık 2026'da kaynağın kendi
+deposundan veya sitesinden kontrol edildi. "Doğrulanamadı" yazan kaynaklar açık bir yeniden kullanım lisansı
+yayımlamıyor ya da lisansın türü tam belirlenemedi. Yapay zekâ eğitim verisi: The Block List Project
+(Unlicense), Cisco Umbrella Top 1M (doğrulanamadı), Chrome UX Report (CC BY 4.0).
 
 Aralık 2026 ölçümü: üç yetişkin içerik listesi ~530 bin, iki kumar listesi ~690 bin tekil alan adı verir
 (tüm kaynaklarla ~1,25 milyon). Listeler depoya kopyalanmaz, ilk güncellemede indirilir (~24 MB, ~25 sn).
@@ -533,7 +582,7 @@ WantedBy=timers.target
 ## SEO ve yayın
 
 Herkese açık sayfalar (ana sayfa, SSS, iletişim, gizlilik, kullanım koşulları, mesafeli satış, açık rıza,
-kayıt, giriş) `npm run build` sırasında statik HTML olarak üretilir. Böylece JavaScript çalıştırmayan
+kaynaklar ve lisanslar, kayıt, giriş) `npm run build` sırasında statik HTML olarak üretilir. Böylece JavaScript çalıştırmayan
 botlar ve WhatsApp/LinkedIn/X önizlemeleri de sayfanın gerçek metnini, başlığını ve görselini görür.
 
 - **Site adresi:** `frontend/.env` içindeki `VITE_SITE_URL` (varsayılan `https://famsecur.com`). Canonical,
@@ -577,16 +626,24 @@ adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
 
 ```
 backend/
-  config/      ayarlar, URL'ler, ortak hata biçimi
-  accounts/    kullanıcı modeli, kayıt/giriş, rol izinleri, kullanıcı yönetimi
-  shield/      aile, politika, cihaz, beyaz liste, olay, tehdit kaynağı, karar motoru
-  content/     SSS, iletişim talepleri, seed_demo komutu
-  ml/          yapay zekâ risk modeli: eğitim betiği ve kayıtlı model
-  tests/       API testleri
+  config/      ayarlar, URL'ler, ortak hata biçimi, API şeması
+  accounts/    kullanıcı modeli, kayıt/giriş/çıkış, rol izinleri, kullanıcı yönetimi
+  shield/      aile, politika, cihaz, beyaz/engel listesi, olay, tehdit kaynağı, onay, günlük özet, karar motoru
+    default_sources.py   varsayılan yetişkin içerik ve kumar listeleri
+    fetchers.py          kaynakları adresinden indirme ve ayrıştırma
+    scheduler.py         günlük otomatik güncelleme
+    summary.py           Aile Plus günlük özeti
+    ml_risk.py           yapay zekâ modelini yükleyip tahmin yapan yardımcı
+    feeds/               resmî kumar havuzunun depodaki yedek kopyası
+  content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
+  ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
+  tests/       test_api, test_security, test_packages, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
-  src/pages/public/     tanıtım sitesi, SSS, iletişim, giriş, kayıt
+  src/site.js           iletişim, satıcı, paketler (PLANS), veri envanteri, kaynaklar ve lisanslar (SOURCES)
+  src/components/       ortak bileşenler (düzenler, form alanı, tablo sayfalama, bildirim)
+  src/pages/public/     tanıtım sitesi, SSS, iletişim, giriş, kayıt, yasal metinler, kaynaklar ve lisanslar
   src/pages/panel/      ebeveyn paneli
   src/pages/admin/      yönetim paneli
   src/seo.js            sayfa başlıkları/açıklamaları, sitemap, robots ve JSON-LD üretimi

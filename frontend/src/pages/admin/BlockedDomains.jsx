@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import Alert from "../../components/Alert";
 import PageHead from "../../components/PageHead";
 import Spinner from "../../components/Spinner";
@@ -112,6 +113,10 @@ export default function BlockedDomains() {
         title="Engellenen alan adları"
         desc="Karar motorunun listelerden doğrudan engellediği alan adları: resmî kumar havuzu ve aktif tehdit kaynakları."
       />
+      <p className="muted small">
+        Bu alan adları açık engel listelerinden ve resmî sicillerden olduğu gibi alınır. Listelerin sahipleri ve
+        lisansları için <Link to="/kaynaklar">Kaynaklar ve lisanslar</Link> sayfasına bakın.
+      </p>
       <BlockedDomainsBrowser />
     </>
   );
