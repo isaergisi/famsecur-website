@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer
 from rest_framework import generics, serializers, status, viewsets
-from rest_framework.exceptions import AuthenticationFailed, Throttled
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Throttled
 from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
@@ -15,6 +15,7 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from config.audit import audit, user_target
 from config.schema import AUTH_ERRORS, E400, E401, E404, E429
 from config.throttling import LoginFailureLimiter
 
@@ -30,6 +31,8 @@ from .serializers import (
 from .tokens import RotatingRefreshToken, VersionedRefreshToken, session_expired, token_matches_user
 
 audit_logger = logging.getLogger("famsecur.audit")
+
+SUPERUSER_ONLY_MESSAGE = "Yöneticileri ve süper kullanıcıyı yalnızca süper kullanıcı oluşturabilir, kapatabilir veya silebilir."
 
 TAG = "Kimlik doğrulama"
 COOKIE_NOTE = (
@@ -294,10 +297,10 @@ class ChangePasswordView(APIView):
 
 @extend_schema_view(
     list=extend_schema(summary="Kullanıcıları listele", description="`?search=` ile e-posta/ad araması, `?role=parent|admin` ile rol filtresi."),
-    create=extend_schema(summary="Kullanıcı oluştur", responses={201: AdminUserSerializer, 400: E400, **AUTH_ERRORS}),
+    create=extend_schema(summary="Kullanıcı oluştur", description="Yönetici rolüyle hesabı yalnızca süper kullanıcı açabilir (403).", responses={201: AdminUserSerializer, 400: E400, **AUTH_ERRORS}),
     retrieve=extend_schema(summary="Kullanıcı ayrıntısı", responses={200: AdminUserSerializer, 404: E404, **AUTH_ERRORS}),
-    partial_update=extend_schema(summary="Hesabı aktif/pasif yap", description="Yönetici yalnızca `is_active` alanını değiştirebilir; diğer alanlar 400 döner.", responses={200: AdminUserSerializer, 400: E400, 404: E404, **AUTH_ERRORS}),
-    destroy=extend_schema(summary="Kullanıcıyı sil", description="Yönetici kendi hesabını silemez (400).", responses={204: None, 400: E400, 404: E404, **AUTH_ERRORS}),
+    partial_update=extend_schema(summary="Hesabı aktif/pasif yap", description="Yönetici yalnızca `is_active` alanını değiştirebilir; diğer alanlar 400 döner. Yönetici ya da süper kullanıcı hesabını yalnızca süper kullanıcı değiştirebilir (403).", responses={200: AdminUserSerializer, 400: E400, 404: E404, **AUTH_ERRORS}),
+    destroy=extend_schema(summary="Kullanıcıyı sil", description="Yönetici kendi hesabını silemez (400). Yönetici ya da süper kullanıcı hesabını yalnızca süper kullanıcı silebilir (403).", responses={204: None, 400: E400, 404: E404, **AUTH_ERRORS}),
 )
 @extend_schema(tags=["Yönetim"])
 class AdminUserViewSet(viewsets.ModelViewSet):
@@ -325,3 +328,31 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return super().destroy(request, *args, **kwargs)
+
+    def require_superuser_for(self, action, target=None, role=None):
+        """Yönetici hiyerarşisi (FS-007): yönetici ya da süper kullanıcı olan bir hesabı kapatmak, silmek ve
+        yönetici rolüyle hesap açmak yalnızca süper kullanıcıya serbesttir. Ele geçirilmiş tek bir yönetici
+        hesabı diğer yöneticileri kilitleyemesin."""
+        actor = self.request.user
+        if actor.is_superuser:
+            return
+        if (target is not None and (target.is_superuser or target.is_admin)) or role == User.Role.ADMIN:
+            audit(self.request, f"{action}.denied", user_target(target) if target else f"role:{role}",
+                  level=logging.WARNING, sonuc="reddedildi")
+            raise PermissionDenied(SUPERUSER_ONLY_MESSAGE)
+
+    def perform_create(self, serializer):
+        self.require_superuser_for("user.create", role=serializer.validated_data.get("role", User.Role.PARENT))
+        user = serializer.save()
+        audit(self.request, "user.create", user_target(user), role=user.role)
+
+    def perform_update(self, serializer):
+        self.require_superuser_for("user.update", target=serializer.instance)
+        user = serializer.save()
+        audit(self.request, "user.update", user_target(user), is_active=user.is_active)
+
+    def perform_destroy(self, instance):
+        self.require_superuser_for("user.delete", target=instance)
+        target = user_target(instance)
+        instance.delete()
+        audit(self.request, "user.delete", target)

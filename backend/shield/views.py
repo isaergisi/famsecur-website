@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdminOrReadOnly, IsAdminRole
+from config.audit import audit
 from config.schema import AUTH_ERRORS, E400, E404, E429
 
 from .classifier import CATEGORY_LABELS, OFFICIAL_SOURCE_NAME, analyze_domain, official_gambling_domains
@@ -394,6 +395,23 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
     def get_serializer_context(self):
         return {**super().get_serializer_context(), "view_action": self.action}
 
+    @staticmethod
+    def audit_target(source):
+        return f"threat_source:{source.pk}:{source.name}"
+
+    def perform_create(self, serializer):
+        source = serializer.save()
+        audit(self.request, "threat_source.create", self.audit_target(source))
+
+    def perform_update(self, serializer):
+        source = serializer.save()
+        audit(self.request, "threat_source.update", self.audit_target(source), fields=",".join(sorted(self.request.data)))
+
+    def perform_destroy(self, instance):
+        target = self.audit_target(instance)
+        instance.delete()
+        audit(self.request, "threat_source.delete", target)
+
     @extend_schema(
         summary="Kaynağı adresinden şimdi güncelle",
         description="Kaynak adresinden (USOM API, UT1 arşivleri, düz metin liste veya XML sicil) alan adlarını çeker. "
@@ -407,10 +425,12 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
         try:
             count = refresh_source(source)
         except Exception:
+            audit(self.request, "threat_source.refresh", self.audit_target(source), sonuc="basarisiz")
             return Response(
                 {"detail": f"Kaynak güncellenemedi, eski liste korundu. {source.last_fetch_error}", "errors": {}},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+        audit(self.request, "threat_source.refresh", self.audit_target(source), sonuc="basarili", alan_adi=count)
         data = self.get_serializer(source).data
         data["detail"] = f"{count} alan adı alındı."
         return Response(data)

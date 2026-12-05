@@ -94,6 +94,17 @@ Paket kuralları `Family` modelinde tek yerde tutulur ve karar motoru, API ve pa
 - Olaylar elle oluşturulamaz (`POST /api/events/` → `405`); yalnızca karar motoru üretir.
 - Aynı ailede aynı adlı iki cihaz veya aynı alan adı iki kez beyaz listede olamaz.
 - Yönetici kendi hesabını silemez, rolünü düşüremez veya kapatamaz.
+- **Yönetici hiyerarşisi:** yönetici ya da süper kullanıcı olan bir hesabı
+  kapatmak, silmek ve yönetici rolüyle yeni hesap açmak yalnızca Django süper
+  kullanıcısına (`is_superuser`, ör. `createsuperuser` ile açılan hesap)
+  serbesttir; diğer yöneticiler `403` alır. Böylece ele geçirilmiş tek bir
+  yönetici hesabı diğer yöneticileri kilitleyemez. Ebeveyn hesaplarını her
+  yönetici yönetebilir.
+- **Denetim kaydı:** kullanıcı oluşturma, aktif/pasif yapma, silme ve tehdit
+  kaynağı ekleme, değiştirme, silme, "Şimdi güncelle" işlemleri `famsecur.audit`
+  logger'ına INFO seviyesinde yazılır (işlem, yapan kişinin kimliği ve e-postası,
+  hedef, zaman); hiyerarşiye takılan denemeler WARNING olarak yazılır. Kişisel
+  veri olarak yalnızca kimlik ve e-posta yazılır.
 - Herkese açık uç noktalar hız sınırlıdır (demo analizi 30/dk, iletişim formu 5/saat).
 
 ## API uç noktaları

@@ -460,3 +460,81 @@ class RegisterEnumerationTests(BaseAPITest):
         codes = [self.register(email=f"v6-{i}@example.com", REMOTE_ADDR=f"2001:db8::{i + 1}").status_code
                  for i in range(6)]
         self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class AdminHierarchyTests(BaseAPITest):
+    """FS-007: süper kullanıcı olmayan bir API yöneticisi diğer yöneticilere ve süper kullanıcıya dokunamamalı,
+    yönetici oluşturamamalı; yönetici işlemleri famsecur.audit'e yazılmalı."""
+
+    def setUp(self):
+        super().setUp()
+        from accounts.models import User
+
+        self.root = User.objects.create_superuser("root@example.com", "Guclu.Sifre123")
+        self.admin = User.objects.create_user("admin@example.com", "Guclu.Sifre123", role=User.Role.ADMIN)
+        self.other_admin = User.objects.create_user("admin2@example.com", "Guclu.Sifre123", role=User.Role.ADMIN)
+        self.parent = User.objects.create_user("veli@example.com", "Guclu.Sifre123")
+
+    def as_user(self, email):
+        self.client.credentials()
+        self.login_as(email)
+
+    def new_user(self, role):
+        return self.client.post("/api/admin/users/", {"email": f"yeni-{role}@example.com", "password": "Guclu.Sifre123",
+                                                      "first_name": "Yeni", "role": role}, format="json")
+
+    def test_plain_admin_cannot_touch_admins_or_superusers(self):
+        self.as_user("admin@example.com")
+        for target in (self.root, self.other_admin):
+            with self.subTest(target=target.email):
+                url = f"/api/admin/users/{target.pk}/"
+                response = self.client.patch(url, {"is_active": False}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+                self.assertIn("süper kullanıcı", response.data["detail"])
+                self.assertEqual(self.client.delete(url).status_code, status.HTTP_403_FORBIDDEN)
+                target.refresh_from_db()
+                self.assertTrue(target.is_active)
+        response = self.new_user("admin")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn("süper kullanıcı", response.data["detail"])
+
+    def test_plain_admin_can_still_manage_parents(self):
+        self.as_user("admin@example.com")
+        self.assertEqual(self.new_user("parent").status_code, status.HTTP_201_CREATED)
+        url = f"/api/admin/users/{self.parent.pk}/"
+        self.assertEqual(self.client.patch(url, {"is_active": False}, format="json").status_code, 200)
+        self.assertEqual(self.client.delete(url).status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_superuser_can_manage_admins(self):
+        self.as_user("root@example.com")
+        self.assertEqual(self.new_user("admin").status_code, status.HTTP_201_CREATED)
+        url = f"/api/admin/users/{self.other_admin.pk}/"
+        self.assertEqual(self.client.patch(url, {"is_active": False}, format="json").status_code, 200)
+        self.assertEqual(self.client.delete(url).status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_admin_actions_are_audited(self):
+        self.as_user("root@example.com")
+        with self.assertLogs("famsecur.audit", "INFO") as logs:
+            created = self.new_user("parent").data
+            self.client.patch(f"/api/admin/users/{created['id']}/", {"is_active": False}, format="json")
+            self.client.delete(f"/api/admin/users/{created['id']}/")
+            source = self.client.post("/api/threat-sources/", {"name": "Denetim", "category": "phishing",
+                                                               "domains": "kotu.example"}, format="json").data
+            self.client.patch(f"/api/threat-sources/{source['id']}/", {"description": "x"}, format="json")
+            with mock.patch("shield.views.refresh_source", return_value=1):
+                self.client.post(f"/api/threat-sources/{source['id']}/refresh/")
+            self.client.delete(f"/api/threat-sources/{source['id']}/")
+        output = "\n".join(logs.output)
+        for action in ("user.create", "user.update", "user.delete", "threat_source.create",
+                       "threat_source.update", "threat_source.refresh", "threat_source.delete"):
+            self.assertIn(f"action={action}", output)
+        self.assertIn(f"actor_id={self.root.pk}", output)
+        self.assertIn("actor_email=root@example.com", output)
+        self.assertIn("target=user:", output)
+        self.assertIn("yeni-parent@example.com", output)
+        self.assertNotIn("Guclu.Sifre123", output)
+        # Yetkisiz deneme de kaydedilir.
+        self.as_user("admin@example.com")
+        with self.assertLogs("famsecur.audit", "WARNING") as denied:
+            self.client.delete(f"/api/admin/users/{self.root.pk}/")
+        self.assertIn("reddedildi", denied.output[0])
