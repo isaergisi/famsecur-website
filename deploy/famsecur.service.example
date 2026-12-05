@@ -1,0 +1,54 @@
+# FamSecur API için örnek systemd unit'i (/etc/systemd/system/famsecur.service).
+#
+# gunicorn YALNIZCA 127.0.0.1'e bağlanır; internetten gelen istekler nginx'ten geçer (deploy/nginx.conf.example).
+# --bind 0.0.0.0:8000 KULLANMAYIN: istemci nginx'i atlayıp 8000'e doğrudan bağlanabilir ve DJANGO_NUM_PROXIES=1
+# iken X-Forwarded-For'a istediği adresi yazarak bütün hız sınırlarını (parola deneme koruması dâhil) atlatır.
+# Unix soketi tercih ederseniz: --bind unix:/run/famsecur/gunicorn.sock ve nginx'te
+# proxy_pass http://unix:/run/famsecur/gunicorn.sock;
+#
+# gunicorn kilit dosyasında (backend/requirements.txt) yoktur; sanal ortama ayrıca kurulur:
+#   /srv/famsecur/backend/.venv/bin/pip install gunicorn
+#
+# Etkinleştirme: sudo systemctl daemon-reload && sudo systemctl enable --now famsecur
+# <...> ile yazılan yerleri kendi değerlerinizle değiştirin.
+
+[Unit]
+Description=FamSecur API (gunicorn)
+After=network.target redis-server.service postgresql.service
+
+[Service]
+Type=simple
+User=famsecur
+Group=famsecur
+WorkingDirectory=/srv/famsecur/backend
+# DJANGO_SECRET_KEY, DJANGO_JWT_SIGNING_KEY, REDIS_URL ... (izin 600, sahibi root; README, "Üretim notları")
+EnvironmentFile=/srv/famsecur/.env
+# Tehdit listesi güncellemesi worker'larda değil, famsecur-refresh.timer ile (README, "Zamanlanmış görevler").
+Environment=FAMSECUR_AUTO_UPDATE=0
+# Zamanlayıcı yine de açılırsa kilit dosyası uygulamaya ait, yalnızca famsecur kullanıcısının yazabildiği dizinde.
+RuntimeDirectory=famsecur
+RuntimeDirectoryMode=0700
+Environment=FAMSECUR_SCHEDULER_LOCK=/run/famsecur/scheduler.lock
+ExecStart=/srv/famsecur/backend/.venv/bin/gunicorn config.wsgi:application \
+    --bind 127.0.0.1:8000 \
+    --workers 3 \
+    --access-logfile - \
+    --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=5
+
+# Sertleştirme: süreç yalnızca gerekenleri görür ve yazar.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# SQLite kullanılıyorsa veritabanı dosyasının dizini ve backend/var yazılabilir olmalı.
+ReadWritePaths=/srv/famsecur/backend/var
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

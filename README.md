@@ -315,7 +315,9 @@ sayılır. Adresin nereden okunacağını
   yazar. Hazır ayar: [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
 
 Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
-hatasıyla açılmaz.
+hatasıyla açılmaz. `1` değeri ancak Django'ya **yalnızca** nginx üzerinden
+ulaşılabiliyorsa güvenlidir: gunicorn'u `127.0.0.1`'e bağlayın (bkz.
+[Üretim notları](#üretim-notları)).
 
 **Sayaçlar nerede tutulur?** DRF sayaçları Django önbelleğinde tutar. Bellek
 içi önbellek (LocMemCache) her gunicorn worker'ında ayrıdır ve yeniden
@@ -816,6 +818,18 @@ gerçekten tek süreçle çalışıyorsa Redis yerine bilerek
 nginx arkasında yayında ayrıca `DJANGO_NUM_PROXIES=1`, `DJANGO_SECURE_PROXY_SSL_HEADER=1` ve gerçek alan
 adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
 [SEO ve yayın](#seo-ve-yayın).
+
+**gunicorn yalnızca `127.0.0.1`'e (ya da bir Unix soketine) bağlanmalıdır**
+(`--bind 127.0.0.1:8000`). `0.0.0.0`'a bağlanırsa istemci nginx'i atlayıp
+8000 numaralı bağlantı noktasına doğrudan gelir; `DJANGO_NUM_PROXIES=1` iken
+Django `X-Forwarded-For`'daki son adrese güvendiği için istemci oraya istediği
+adresi yazar ve parola deneme koruması dâhil bütün hız sınırlarını atlatır.
+Güvenlik duvarında 8000'i dışarıya kapatmak ikinci bir önlemdir, bağlama
+adresinin yerine geçmez. Hazır systemd unit'i (bağlama adresi, ortam dosyası,
+`FAMSECUR_AUTO_UPDATE=0`, `/run/famsecur` kilit dizini ve systemd
+sertleştirmesiyle): [`deploy/famsecur.service.example`](deploy/famsecur.service.example).
+gunicorn kilit dosyasında yoktur; sanal ortama `pip install gunicorn` ile ayrıca
+kurulur.
 
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |

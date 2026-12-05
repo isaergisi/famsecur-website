@@ -814,3 +814,20 @@ class UsomPagingTests(BaseAPITest):
         with mock.patch.object(fetchers, "_get", self.fake_usom(3, calls)):
             self.assertEqual(fetchers.fetch_usom("phishing"), {"sahte-banka.com"})
         self.assertEqual(len(calls), 6)  # domain ve url türleri için 3'er sayfa
+
+
+class GunicornBindingDocsTests(BaseAPITest):
+    """7.3: örnek systemd unit'i ve belgeler gunicorn'un yalnızca 127.0.0.1'e bağlanmasını söylemeli."""
+
+    def test_service_example_binds_to_loopback_only(self):
+        from .test_security import BACKEND_DIR
+
+        unit = (BACKEND_DIR.parent / "deploy" / "famsecur.service.example").read_text(encoding="utf-8")
+        exec_start = unit[unit.index("ExecStart="):unit.index("Restart=")]
+        self.assertIn("--bind 127.0.0.1:8000", exec_start)
+        self.assertNotIn("0.0.0.0", exec_start)
+        self.assertIn("Environment=FAMSECUR_SCHEDULER_LOCK=/run/famsecur/scheduler.lock", unit)
+        self.assertIn("RuntimeDirectory=famsecur", unit)
+        nginx = (BACKEND_DIR.parent / "deploy" / "nginx.conf.example").read_text(encoding="utf-8")
+        self.assertIn("deploy/famsecur.service.example", nginx)
+        self.assertIn("proxy_pass http://127.0.0.1:8000;", nginx)
