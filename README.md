@@ -1004,7 +1004,9 @@ Her `main` push'unda, her pull request'te ve elle (**Actions → CI → Run work
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) çalışır. Aynı dalda yeni bir
 commit gelince eski çalışma iptal edilir. İş akışının belirteci yalnızca okuma
 yetkisiyle çalışır; SARIF yükleyen iki iş ayrıca `security-events: write` alır.
-Üçüncü taraf action'lar tam commit SHA'sına sabitlenmiştir.
+Üçüncü taraf action'lar tam commit SHA'sına, testlerdeki Redis servis imajı
+digest'ine sabitlenmiştir (`redis:7.4.12-alpine@sha256:...`; Dependabot servis
+imajlarını güncellemediği için yeni sürümde elle güncellenir).
 
 | İş | Ne denetler | Ne zaman kırmızı olur |
 | --- | --- | --- |

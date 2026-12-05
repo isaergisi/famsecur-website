@@ -29,7 +29,10 @@ jobs:
         python-version: ["3.11", "3.13"]
     services:
       redis:
-        image: redis:7-alpine
+        # Etiket (7.4.12-alpine = bugünkü 7-alpine) ve çok mimarili imaj dizininin digest'i: etiket sonradan başka
+        # bir imaja taşınsa da aynı imaj çekilir. Dependabot servis imajlarını güncellemez; yeni sürümde digest'i
+        # "docker buildx imagetools inspect redis:7-alpine" çıktısından elle güncelleyin.
+        image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
