@@ -8,9 +8,21 @@ Desteklenen adresler:
   (ör. Polonya Maliye Bakanlığı kumar sicili, <AdresDomeny> etiketleri). Gelen liste eskisinin yerine geçer.
 
 Çekme başarısız olursa eski liste olduğu gibi korunur, hata kaynağa yazılır.
+
+Sunucu tarafı istek sahteciliğine (SSRF) karşı her indirme (bkz. check_source_url):
+- yalnızca https ve varsayılan bağlantı noktasıyla (443) yapılır,
+- yalnızca izin listesindeki sunuculara gider (varsayılan kaynaklar, USOM, UT1, resmî kumar sicili ve
+  FAMSECUR_SOURCE_EXTRA_HOSTS ile eklenenler),
+- sunucunun adı bağlanmadan önce çözülür; adreslerden biri bile iç ağ, loopback, link-local, multicast,
+  ayrılmış ya da genel olmayan bir adresse istek gönderilmez,
+- bağlantı doğrulanan adrese sabitlenir (DNS rebinding'e karşı) ve her yönlendirmede (en fazla
+  MAX_REDIRECTS) aynı denetim baştan yapılır.
+Reddedilen istekler UnsafeSourceURL (ValueError) fırlatır; mesajda çözülen iç adres gösterilmez.
 """
 
+import http.client
 import io
+import ipaddress
 import json
 import re
 import socket
@@ -21,12 +33,23 @@ from datetime import timedelta
 from functools import lru_cache
 from urllib.parse import urlencode, urlparse
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    OpenerDirector,
+    ProxyHandler,
+    Request,
+    UnknownHandler,
+)
 
 import tldextract
+from django.conf import settings
 from django.utils import timezone
 
 from .classifier import OFFICIAL_SOURCE_NAME, normalize_domain
+from .default_sources import ADULT_SOURCES, GAMBLING_SOURCES
 
 USOM_API = "https://siberguvenlik.gov.tr/api/address/index"
 USOM_HOSTS = {"usom.gov.tr", "www.usom.gov.tr", "siberguvenlik.gov.tr", "www.siberguvenlik.gov.tr"}
@@ -38,6 +61,15 @@ DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 UT1_HOSTS = {"dsi.ut-capitole.fr", "dsi.univ-tlse1.fr"}
 UT1_DOWNLOAD = "https://dsi.ut-capitole.fr/blacklists/download/{name}.tar.gz"
 UT1_CATEGORIES = {"gambling": "gambling", "drogue": "drugs", "phishing": "phishing", "malware": "malware"}
+# Polonya Maliye Bakanlığı resmî kumar sicili.
+HAZARD_HOSTS = {"hazard.mf.gov.pl", "www.hazard.mf.gov.pl"}
+HAZARD_REGISTER = "https://hazard.mf.gov.pl/api/Register"
+# İndirmeye izin verilen sunucular; ek sunucular FAMSECUR_SOURCE_EXTRA_HOSTS ile eklenir (bkz. allowed_source_hosts).
+DEFAULT_SOURCE_HOSTS = frozenset(
+    {urlparse(source["source_url"]).hostname for source in ADULT_SOURCES + GAMBLING_SOURCES}
+    | USOM_HOSTS | UT1_HOSTS | HAZARD_HOSTS
+)
+MAX_REDIRECTS = 5
 XML_DOMAIN_RE = re.compile(r"<AdresDomeny>\s*([^<\s]+)\s*</AdresDomeny>", re.IGNORECASE)
 # Reklam engelleyici listelerinde DNS'e karşılık gelen tek kural: alan adının tamamını engelleyen "||alan-adi.com^".
 ADBLOCK_DOMAIN_RE = re.compile(r"^\|\|([a-z0-9.-]+)\^$")
@@ -53,6 +85,118 @@ def hostname(address: str) -> str:
     return normalize_domain(parsed.hostname or "")
 
 
+class UnsafeSourceURL(ValueError):
+    """Güvenlik nedeniyle istek gönderilmeyen kaynak adresi. Mesajı panelde olduğu gibi gösterilir."""
+
+
+def allowed_source_hosts() -> set[str]:
+    return set(DEFAULT_SOURCE_HOSTS) | {
+        host.strip().lower().rstrip(".") for host in settings.FAMSECUR_SOURCE_EXTRA_HOSTS if host.strip()
+    }
+
+
+def _is_public_ip(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%", 1)[0])  # IPv6 bölge kimliği (fe80::1%eth0) atılır
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped  # ::ffff:10.0.0.5 → 10.0.0.5
+    return not (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+        or ip.is_unspecified
+        # 100.64.0.0/10 (paylaşılan adres alanı; bazı bulutlarda meta veri servisi) gibi yukarıdakilere
+        # girmeyen ama internette yönlendirilmeyen bloklar da reddedilir.
+        or not ip.is_global
+    )
+
+
+def public_addresses(host: str, port: int = 443) -> list[str]:
+    """Sunucunun adını çözer; çözülen adreslerin hepsi genel (internette yönlendirilen) adres değilse
+    UnsafeSourceURL fırlatır. Ad çözülemezse URLError fırlatır (bağlantı hatası gibi gösterilir)."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise URLError(exc) from exc
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    if not addresses or not all(_is_public_ip(address) for address in addresses):
+        # Çözülen adres mesaja yazılmaz: iç ağın yapısı panelde ya da API yanıtında görünmesin.
+        raise UnsafeSourceURL(
+            f"Kaynak sunucusu ({host}) iç ağdaki ya da özel kullanıma ayrılmış bir adrese çözülüyor; "
+            "güvenlik nedeniyle bu adrese istek gönderilmez."
+        )
+    return addresses
+
+
+def check_source_url(url: str, resolve: bool = True) -> None:
+    """Kaynak adresini indirmeden önce denetler: yalnızca https, varsayılan bağlantı noktası ve izin
+    listesindeki sunucular. resolve=True ise sunucunun adı çözülür ve çözülen adresler de denetlenir."""
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https":
+        raise UnsafeSourceURL("Kaynak adresi https:// ile başlamalıdır; listeler yalnızca şifreli bağlantıyla indirilir.")
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    if port not in (None, 443):
+        raise UnsafeSourceURL("Kaynak adresinde bağlantı noktası belirtilemez; yalnızca HTTPS'in varsayılanı (443) kullanılır.")
+    host = parsed.hostname or ""
+    if host not in allowed_source_hosts():
+        raise UnsafeSourceURL(
+            f"Kaynak sunucusu ({host or 'boş'}) izin verilen sunucular arasında değil. Yeni bir liste sunucusu "
+            "eklemek için sunucu adını FAMSECUR_SOURCE_EXTRA_HOSTS ortam değişkenine ekleyin."
+        )
+    if resolve:
+        public_addresses(host)
+
+
+def _connect_first(addresses: list[str], port: int, timeout, source_address):
+    error = None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout, source_address)
+        except OSError as exc:
+            error = exc
+    raise error
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Bağlanırken sunucunun adını kendisi çözer, adresleri denetler ve TCP bağlantısını denetlenen
+    adrese sabitler; ad ikinci kez çözülmediği için denetimle bağlantı arasında DNS kaydı değiştirilerek
+    (DNS rebinding) iç adrese yönlendirilemez. TLS sertifikası ve SNI yine sunucu adına göre doğrulanır."""
+
+    def connect(self):
+        if self._tunnel_host:
+            # HTTPS_PROXY tanımlıysa bağlantı vekile gider ve hedefin adını vekil çözer; adres burada
+            # denetlenir ama vekilin bağlandığı adrese sabitlenemez (README, "Üretim notları").
+            public_addresses(self._tunnel_host, self._tunnel_port)
+        else:
+            addresses = public_addresses(self.host, self.port)
+            self._create_connection = lambda address, timeout, source: _connect_first(
+                addresses, address[1], timeout, source
+            )
+        super().connect()
+
+
+class _PinnedHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+class _SafeRedirectHandler(HTTPRedirectHandler):
+    """Her yönlendirme hedefinde şema, izin listesi ve adres denetimini yeniden yapar."""
+
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if sum(getattr(req, "redirect_dict", {}).values()) >= MAX_REDIRECTS:
+            fp.close()
+            raise UnsafeSourceURL(f"Adres {MAX_REDIRECTS} kereden fazla yönlendirdi; liste indirilmedi.")
+        try:
+            check_source_url(newurl)
+        except UnsafeSourceURL as exc:
+            fp.close()
+            raise UnsafeSourceURL(f"Yönlendirme reddedildi. {exc}") from None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _ssl_context():
     # Windows'ta Python'un sertifika deposu eksik olabildiğinden varsa certifi paketi kullanılır.
     try:
@@ -63,9 +207,21 @@ def _ssl_context():
         return ssl.create_default_context()
 
 
+def _open(request: Request, timeout: int):
+    """urllib.request.urlopen yerine: yalnızca HTTPS işleyicisi olan, bağlantıyı denetlenen adrese sabitleyen
+    ve yönlendirmeleri denetleyen bir açıcıyla ister (file://, ftp://, http:// işleyicisi yoktur)."""
+    opener = OpenerDirector()
+    for handler in (ProxyHandler(), UnknownHandler(), _PinnedHTTPSHandler(context=_ssl_context()),
+                    _SafeRedirectHandler(), HTTPDefaultErrorHandler(), HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    return opener.open(request, timeout=timeout)
+
+
 def _download(url: str, timeout: int) -> bytes:
+    # Bağlanmadan hemen önce denetlenir; bağlantı kurulurken ve her yönlendirmede denetim yinelenir.
+    check_source_url(url)
     request = Request(url, headers={"User-Agent": "FamSecur/1.0", "Accept": "*/*"})
-    with urlopen(request, timeout=timeout, context=_ssl_context()) as response:
+    with _open(request, timeout) as response:
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         # Yarıda kesilen bir liste son satırı bozuk okur (ör. "ornek.com.tr" → "ornek.co"); hiç almamak daha güvenli.
@@ -198,7 +354,17 @@ def fetch_ut1(timeout: int = DEFAULT_TIMEOUT) -> dict[str, str]:
             member = next((m for m in archive.getmembers() if m.isfile() and m.name.endswith("/domains")), None)
             if member is None:
                 raise ValueError(f"UT1 '{name}' arşivinde domains dosyası yok.")
-            text = archive.extractfile(member).read().decode("utf-8", errors="replace")
+            # Sıkıştırma bombasına karşı açılan dosya da MAX_BYTES ile sınırlanır: önce başlıktaki boyut,
+            # sonra gerçekten okunan bayt sayısı denetlenir.
+            too_big = ValueError(
+                f"UT1 '{name}' listesi açıldığında {MAX_BYTES // (1024 * 1024)} MB sınırını aşıyor; liste değiştirilmedi."
+            )
+            if member.size > MAX_BYTES:
+                raise too_big
+            data = archive.extractfile(member).read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise too_big
+            text = data.decode("utf-8", errors="replace")
         for domain in parse_list(text):
             found.setdefault(domain, category)
     return found
@@ -244,9 +410,9 @@ def refresh_source(source, timeout: int = DEFAULT_TIMEOUT) -> int:
         else:
             url = source.source_url
             parsed = urlparse(url)
-            if parsed.hostname in ("hazard.mf.gov.pl", "www.hazard.mf.gov.pl") and parsed.path in ("", "/"):
+            if parsed.hostname in HAZARD_HOSTS and parsed.path in ("", "/"):
                 # Sitenin ana sayfası verilmişse sicilin indirme adresi kullanılır.
-                url = "https://hazard.mf.gov.pl/api/Register"
+                url = HAZARD_REGISTER
             text = _get(url, timeout).decode("utf-8", errors="replace")
             if text.lstrip()[:200].lower().startswith(("<!doctype html", "<html")):
                 raise ValueError(

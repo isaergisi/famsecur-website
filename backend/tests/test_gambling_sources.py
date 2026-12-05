@@ -65,11 +65,12 @@ class ListParserTests(SimpleTestCase):
             def __exit__(self, *exc):
                 return False
 
-        with mock.patch("shield.fetchers.MAX_BYTES", 10):
-            with mock.patch("shield.fetchers.urlopen", return_value=Response(b"ornek.com.tr\n")):
+        # Adres denetimi (SSRF) test_security.SourceUrlCheckTests'te denenir; burada yalnızca boyut sınırı.
+        with mock.patch("shield.fetchers.MAX_BYTES", 10), mock.patch("shield.fetchers.check_source_url"):
+            with mock.patch("shield.fetchers._open", return_value=Response(b"ornek.com.tr\n")):
                 with self.assertRaisesRegex(ValueError, "sınırını aşıyor"):
                     fetchers._download("https://liste.example/l.txt", timeout=1)
-            with mock.patch("shield.fetchers.urlopen", return_value=Response(b"a.example\n")):
+            with mock.patch("shield.fetchers._open", return_value=Response(b"a.example\n")):
                 self.assertEqual(fetchers._download("https://liste.example/l.txt", timeout=1), b"a.example\n")
 
 

@@ -575,6 +575,25 @@ Tehdit kaynaklarında her satıra kayda özel kategori de yazılabilir
 (`ornek-bahis.com gambling`); Engellenen alan adları sayfasındaki kategori
 filtresi bu sayede tüm listelerde çalışır.
 
+**Kaynak adresi güvenliği.** Sunucunun, yöneticinin yazdığı adres üzerinden
+iç ağa ya da bulut meta veri servisine (`169.254.169.254`) istek atmaması için
+(SSRF) her indirmede:
+
+- yalnızca `https://` ve varsayılan bağlantı noktası (443) kabul edilir,
+- sunucu izin listesinde olmalıdır: yukarıdaki sekiz kaynağın sunucuları
+  (`raw.githubusercontent.com`, USOM, UT1, `hazard.mf.gov.pl`) kendiliğinden
+  izinlidir; başka bir liste sunucusu `FAMSECUR_SOURCE_EXTRA_HOSTS` ortam
+  değişkeniyle (virgülle ayrılmış alan adları) eklenir,
+- sunucunun adı bağlanmadan önce çözülür; adreslerden biri bile iç ağ,
+  loopback, link-local, multicast, ayrılmış ya da genel olmayan bir adresse
+  (IPv4 eşlemeli IPv6 dâhil) istek gönderilmez ve bağlantı denetlenen adrese
+  sabitlenir,
+- yönlendirmeler en fazla 5 kez izlenir ve her adımda aynı denetim yapılır.
+
+Kaynak kaydedilirken de aynı denetim yapılır; uygun olmayan adres Türkçe bir
+400 hatasıyla reddedilir (boş adres geçerlidir). Reddedilen indirmenin nedeni
+panelde gösterilir, çözülen iç adres gösterilmez.
+
 ### Demo hesapları (`seed_demo` sonrası)
 
 Bu hesaplar **yalnızca geliştirme ortamı içindir**; şifreleri herkese açıktır.
@@ -621,7 +640,13 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
 | `FAMSECUR_API_DOCS` | (yok) | API belgesi kime açık: `public`, `admin` (yalnızca yönetici) veya `off`. Tanımsızken `DEBUG` açıksa herkese açık, kapalıysa kapalı |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
+| `FAMSECUR_SOURCE_EXTRA_HOSTS` | (boş) | Tehdit kaynaklarının indirilebileceği ek sunucular, virgülle ayrılmış alan adları (ör. `liste.ornek.org`). Varsayılan kaynakların sunucuları zaten izinlidir (bkz. [kaynak adresi güvenliği](#tehdit-kaynaklarını-otomatik-güncellemek-internet-gerekir)) |
 | `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
+
+Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
+kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama
+bağlantı denetlenen adrese sabitlenemez. Vekilin iç ağa erişimini kendi
+ayarlarında kısıtlayın.
 
 `DEBUG` kapalıyken ayrıca `SECURE_HSTS_INCLUDE_SUBDOMAINS`,
 `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_CONTENT_TYPE_NOSNIFF`

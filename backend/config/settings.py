@@ -262,6 +262,10 @@ SPECTACULAR_SETTINGS = {
     ],
 }
 
+# Tehdit kaynaklarının indirilebileceği ek sunucular (virgülle ayrılmış alan adları, ör. "liste.ornek.org").
+# Varsayılan kaynakların, USOM'un, UT1'in ve resmî kumar sicilinin sunucuları zaten izinlidir (shield/fetchers.py).
+FAMSECUR_SOURCE_EXTRA_HOSTS = env_list("FAMSECUR_SOURCE_EXTRA_HOSTS")
+
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 # Yenileme çerezinin farklı adresteki arayüzden gelen isteklerle de gönderilebilmesi için.
 CORS_ALLOW_CREDENTIALS = True

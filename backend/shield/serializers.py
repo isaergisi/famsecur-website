@@ -1,4 +1,5 @@
 import re
+from urllib.error import URLError
 
 from rest_framework import serializers
 
@@ -9,6 +10,7 @@ from .classifier import (
     normalize_domain,
     official_gambling_domains,
 )
+from .fetchers import UnsafeSourceURL, check_source_url
 from .models import BlockEntry, BlockEvent, ConsentRecord, Device, Family, Policy, ThreatSource, WhitelistEntry
 
 DOMAIN_RE = re.compile(r"^(?=.{3,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$")
@@ -211,6 +213,18 @@ class ThreatSourceSerializer(serializers.ModelSerializer):
             # Resmî havuzun alan adları veritabanında değil, sürümlenmiş dosyada tutulur.
             count += len(official_gambling_domains())
         return count
+
+    def validate_source_url(self, value):
+        """İndirmede uygulanan güvenlik denetiminin aynısı (bkz. fetchers.check_source_url); boş adres geçerlidir."""
+        if not value:
+            return value
+        try:
+            check_source_url(value)
+        except UnsafeSourceURL as exc:
+            raise serializers.ValidationError(str(exc))
+        except URLError:
+            pass  # sunucu adı şu an çözülemiyor (ör. internet yok); indirme sırasında yeniden denetlenir
+        return value
 
     def validate_domains(self, value):
         cleaned, invalid = [], []
