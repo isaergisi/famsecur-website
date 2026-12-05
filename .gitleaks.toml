@@ -48,6 +48,8 @@ regexes = [
   '''^test-icin-(sahte-ama-yeterince-uzun-bir-anahtar|ayri-ve-yeterince-uzun-bir-jwt-imza-anahtari)-[0-9]+$''',
   '''^yeni-ve-yeterince-uzun-bir-jwt-imza-anahtari-0123456789$''',
   '''^(Guclu\.Sifre123|Yeni\.Guclu\.456|Baska\.Sifre123)$''',
+  # Denetim regresyon testlerinde (test_denetim.py) bilerek yanlış girilen şifre.
+  '''^Yanlis\.Sifre1$''',
 ]
 
 # Belgelerdeki ve testlerdeki örnek bağlantı adresleri: "sifre", "gizli" ve <...> yer tutucudur; adresler
