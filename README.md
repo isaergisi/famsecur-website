@@ -368,6 +368,25 @@ betiği sabit rastgelelik tohumu (`SEED = 42`) kullanır; aynı verilerle
 sürümüyle açılamazsa yukarıdaki komutla yeniden eğitmek yeterlidir; model
 yüklenemezse site çalışmaya devam eder, yalnızca yapay zekâ tahmini görünmez.
 
+**Özet dosyası (`backend/ml/model/domain_risk.sha256`).** `.joblib` dosyası
+aslında Python'un pickle biçimidir ve açılırken içine gömülmüş kodu
+çalıştırabilir; değiştirilmiş bir model dosyası sunucuda kod çalıştırmak
+demektir. Bu yüzden site modeli açmadan önce dosyanın SHA-256 özetini hesaplar
+ve beklenen değerle karşılaştırır. Beklenen değer `FAMSECUR_MODEL_SHA256` ortam
+değişkeninden, yoksa bu dosyadan (tek satır, yalnızca onaltılık özet) okunur.
+Özet tutmazsa ya da hiç yoksa model yüklenmez, günlüğe hata yazılır ve site
+yapay zekâ tahmini olmadan çalışır. Eğitim betiği modeli kaydettikten sonra
+özet dosyasını da yazar; modeli ve özet dosyasını **birlikte** commit'leyin.
+`backend/ml/model/` klasöründeki değişiklikler `.github/CODEOWNERS` ile depo
+sahibinin onayına bağlıdır. Model dosyasını yazabilen birinin özet dosyasını da
+değiştirebileceği sunucularda beklenen özeti `FAMSECUR_MODEL_SHA256` ile
+uygulama klasörünün dışında (ör. systemd `EnvironmentFile`) verin. Özeti elle
+hesaplamak için:
+
+```bash
+python -c "import hashlib; print(hashlib.sha256(open('ml/model/domain_risk.joblib','rb').read()).hexdigest())"
+```
+
 Dosyalar: `backend/ml/train_risk_model.py` (eğitim),
 `backend/ml/features.py` (eğitim ve tahminde ortak ön işleme),
 `backend/shield/ml_risk.py` (Django'da modeli yükleyip tahmin yapan yardımcı).
@@ -640,6 +659,7 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
 | `FAMSECUR_API_DOCS` | (yok) | API belgesi kime açık: `public`, `admin` (yalnızca yönetici) veya `off`. Tanımsızken `DEBUG` açıksa herkese açık, kapalıysa kapalı |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
+| `FAMSECUR_MODEL_SHA256` | (yok, `ml/model/domain_risk.sha256` okunur) | Yapay zekâ model dosyasının beklenen SHA-256 özeti; tutmazsa model yüklenmez (bkz. [Modeli yeniden eğitmek](#modeli-yeniden-eğitmek)) |
 | `FAMSECUR_SOURCE_EXTRA_HOSTS` | (boş) | Tehdit kaynaklarının indirilebileceği ek sunucular, virgülle ayrılmış alan adları (ör. `liste.ornek.org`). Varsayılan kaynakların sunucuları zaten izinlidir (bkz. [kaynak adresi güvenliği](#tehdit-kaynaklarını-otomatik-güncellemek-internet-gerekir)) |
 | `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
 

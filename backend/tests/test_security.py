@@ -1,4 +1,5 @@
 import email.message
+import hashlib
 import io
 import os
 import socket
@@ -21,7 +22,7 @@ from rest_framework import status
 from rest_framework.throttling import ScopedRateThrottle
 
 from accounts.models import User
-from shield import fetchers, scheduler
+from shield import fetchers, ml_risk, scheduler
 from shield.models import BlockEvent, Family, ThreatSource
 
 from .test_api import BaseAPITest
@@ -557,3 +558,71 @@ class ThreatSourceUrlValidationTests(BaseAPITest):
         self.assertEqual(source.domain_list(), ["eski.example"])
         self.assertIn("güvenlik nedeniyle", source.last_fetch_error)
         self.assertNotIn("169.254.169.254", source.last_fetch_error + response.data["detail"])
+
+
+class ModelIntegrityTests(SimpleTestCase):
+    """Model dosyası (pickle) yüklenmeden önce SHA-256 özetiyle doğrulanır."""
+
+    def setUp(self):
+        ml_risk.load_model.cache_clear()
+        self.addCleanup(ml_risk.load_model.cache_clear)  # sonraki testler gerçek modeli yeniden yükler
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop("FAMSECUR_MODEL_SHA256", None)
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def use_files(self, model_bytes=None, digest=None):
+        """Modeli ve özet dosyasını geçici klasörden okutur. digest=None → özet dosyası yok."""
+        model = self.tmp / "domain_risk.joblib"
+        model.write_bytes(ml_risk.MODEL_PATH.read_bytes() if model_bytes is None else model_bytes)
+        sha = self.tmp / "domain_risk.sha256"
+        if digest is not None:
+            sha.write_text(digest + "\n", encoding="ascii")
+        for patcher in (mock.patch.object(ml_risk, "MODEL_PATH", model), mock.patch.object(ml_risk, "MODEL_SHA256_PATH", sha)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_repository_digest_matches_model(self):
+        digest = ml_risk.MODEL_SHA256_PATH.read_text(encoding="ascii")
+        self.assertRegex(digest, r"^[0-9a-f]{64}\n?$")
+        self.assertEqual(digest.strip(), hashlib.sha256(ml_risk.MODEL_PATH.read_bytes()).hexdigest())
+
+    def test_model_loads_with_correct_digest(self):
+        model = ml_risk.load_model()
+        self.assertIsNotNone(model)
+        self.assertTrue(hasattr(model, "predict_proba"))
+
+    def test_single_changed_byte_is_not_loaded(self):
+        data = bytearray(ml_risk.MODEL_PATH.read_bytes())
+        data[len(data) // 2] ^= 0x01
+        self.use_files(bytes(data), ml_risk.MODEL_SHA256_PATH.read_text(encoding="ascii").strip())
+        with mock.patch("joblib.load") as load, self.assertLogs("shield.ml_risk", "ERROR") as logs:
+            self.assertIsNone(ml_risk.load_model())
+        load.assert_not_called()
+        self.assertIn("eşleşmiyor", logs.output[0])
+        self.assertIsNone(ml_risk.predict_risk("bahis-kazan.com"))  # site tahminsiz çalışır
+
+    def test_missing_digest_file_is_not_loaded(self):
+        self.use_files(digest=None)
+        with mock.patch("joblib.load") as load, self.assertLogs("shield.ml_risk", "ERROR") as logs:
+            self.assertIsNone(ml_risk.load_model())
+        load.assert_not_called()
+        self.assertIn("özeti yok", logs.output[0])
+
+    def test_environment_digest_takes_precedence(self):
+        real = hashlib.sha256(ml_risk.MODEL_PATH.read_bytes()).hexdigest()
+        self.use_files(digest=real)
+        os.environ["FAMSECUR_MODEL_SHA256"] = "0" * 64
+        with mock.patch("joblib.load") as load, self.assertLogs("shield.ml_risk", "ERROR"):
+            self.assertIsNone(ml_risk.load_model())
+        load.assert_not_called()
+        ml_risk.load_model.cache_clear()
+        os.environ["FAMSECUR_MODEL_SHA256"] = "geçersiz"
+        with self.assertLogs("shield.ml_risk", "ERROR") as logs:
+            self.assertIsNone(ml_risk.load_model())
+        self.assertIn("geçerli bir SHA-256 özeti değil", logs.output[0])
+        ml_risk.load_model.cache_clear()
+        os.environ["FAMSECUR_MODEL_SHA256"] = f"  {real.upper()}  "
+        (self.tmp / "domain_risk.sha256").unlink()  # özet dosyası olmasa da ortam değişkeni yeterli
+        self.assertIsNotNone(ml_risk.load_model())
