@@ -784,3 +784,33 @@ class SchedulerLockPathTests(BaseAPITest):
             self.assertFalse(scheduler.holds_lock())
         self.assertIn("FAMSECUR_SCHEDULER_LOCK", logs.output[0])
         self.assertIn("/olmayan-dizin-famsecur", logs.output[0])
+
+
+class UsomPagingTests(BaseAPITest):
+    """7.10: fetch_usom sunucunun bildirdiği sayfa sayısına sınırsız güvenmemeli."""
+
+    def fake_usom(self, page_count, calls):
+        import json
+
+        def get(url, timeout):
+            calls.append(url)
+            return json.dumps({"pageCount": page_count, "models": [
+                {"url": "sahte-banka.com", "desc": "BP", "criticality_level": 3}]}).encode()
+        return get
+
+    def test_too_many_pages_is_rejected(self):
+        from shield import fetchers
+
+        calls = []
+        with mock.patch.object(fetchers, "_get", self.fake_usom(10_000, calls)), \
+                self.assertRaisesRegex(ValueError, "en fazla 200 sayfa"):
+            fetchers.fetch_usom("phishing")
+        self.assertEqual(len(calls), 1)  # ilk sayfadan sonra durur
+
+    def test_normal_paging_works(self):
+        from shield import fetchers
+
+        calls = []
+        with mock.patch.object(fetchers, "_get", self.fake_usom(3, calls)):
+            self.assertEqual(fetchers.fetch_usom("phishing"), {"sahte-banka.com"})
+        self.assertEqual(len(calls), 6)  # domain ve url türleri için 3'er sayfa

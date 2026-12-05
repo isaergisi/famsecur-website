@@ -55,6 +55,9 @@ from .default_sources import ADULT_SOURCES, GAMBLING_SOURCES
 USOM_API = "https://siberguvenlik.gov.tr/api/address/index"
 USOM_HOSTS = {"usom.gov.tr", "www.usom.gov.tr", "siberguvenlik.gov.tr", "www.siberguvenlik.gov.tr"}
 USOM_CODES = {"phishing": {"PH", "BP"}, "malware": {"MD", "MU", "MC"}}
+# Sunucunun bildirdiği sayfa sayısı bu sınırı aşarsa güncelleme durur (sayfa başına 9999 kayıt istenir; 30 günlük
+# kayıtlar birkaç sayfadır). Bozuk ya da ele geçirilmiş bir yanıt sınırsız istek döngüsüne sokamasın.
+USOM_MAX_PAGES = 200
 DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 # UT1 (Toulouse Capitole Üniversitesi) kara listeleri: kategori başına tar.gz, içinde "<kategori>/domains".
 # UT1'in yetişkin arşivi milyonlarca kayıt içerdiği için burada alınmaz (bellekte tek başına gigabaytlarca yer tutar). Yetişkin içerik
@@ -279,7 +282,12 @@ def fetch_usom(category: str, days: int = 30, max_criticality: int = 4, timeout:
                 domain = hostname(str(item.get("url", "")))
                 if DOMAIN_RE.match(domain) and not is_public_suffix(domain):
                     found.add(domain)
-            if page >= int(payload.get("pageCount") or 0):
+            page_count = int(payload.get("pageCount") or 0)
+            if page_count > USOM_MAX_PAGES:
+                raise ValueError(
+                    f"USOM yanıtı {page_count} sayfa bildiriyor; en fazla {USOM_MAX_PAGES} sayfa okunur, liste değiştirilmedi."
+                )
+            if page >= page_count:
                 break
             page += 1
     return found
