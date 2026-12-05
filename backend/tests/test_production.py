@@ -368,7 +368,8 @@ class NginxExampleTests(SimpleTestCase):
 
     def test_django_locations_forward_host_proto_and_overwrite_forwarded_for(self):
         self.assertNotIn("$proxy_add_x_forwarded_for", self.conf)
-        for prefix in ("/api/", "/django-admin/"):
+        for prefix in ("/api/", "/api/auth/", "= /api/analyze/", "= /api/contact-requests/", "/api/threat-sources/",
+                       "/django-admin/"):
             block = self.location(prefix)
             self.assertIn("proxy_pass http://127.0.0.1:8000;", block)
             self.assertIn("proxy_set_header Host $host;", block)
@@ -401,6 +402,20 @@ class NginxExampleTests(SimpleTestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
         self.assertIn("set $famsecur_csp_script_hash ", self.conf)
+
+    def test_rate_limits_and_body_size(self):
+        # Sertleştirme 7.4: Redis düşükken de çalışan vekil düzeyinde sınır ve küçük gövde sınırı.
+        for zone in ("famsecur_auth", "famsecur_analyze", "famsecur_contact"):
+            self.assertRegex(self.conf, rf"limit_req_zone \$\S+ zone={zone}:10m rate=\d+r/m;")
+        self.assertIn("limit_req_status 429;", self.conf)
+        self.assertIn("limit_req zone=famsecur_auth ", self.location("/api/auth/"))
+        self.assertIn("limit_req zone=famsecur_analyze ", self.location("= /api/analyze/"))
+        self.assertIn("limit_req zone=famsecur_contact ", self.location("= /api/contact-requests/"))
+        self.assertIn("POST    $binary_remote_addr;", self.conf)  # iletişim formunda yalnızca gönderme
+        self.assertIn("client_max_body_size 64k;", self.server_level)
+        self.assertIn("client_max_body_size 16m;", self.location("/api/threat-sources/"))
+        for prefix in ("/api/", "/api/auth/", "/django-admin/"):
+            self.assertNotIn("client_max_body_size", self.location(prefix))
 
     def test_https_redirect_and_existing_routing_rules(self):
         self.assertIn("return 301 https://$host$request_uri;", self.conf)

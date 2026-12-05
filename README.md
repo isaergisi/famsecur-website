@@ -349,8 +349,13 @@ demoya yoğun istek sınırlanmaz. İzleme önerisi:
   filtresine alarm); tek satır bile Redis'in düştüğünü gösterir.
 - Redis'in kendisini ayrıca izleyin: `redis-cli -a ... ping` ile sağlık
   denetimi, systemd'de `Restart=always`, bellek kullanımı (`INFO memory`).
-- Uzun bir kesintide nginx'teki `limit_req` gibi vekil düzeyindeki bir sınır
-  ikinci savunma hattıdır.
+- Uzun bir kesintide nginx'teki `limit_req` vekil düzeyinde ikinci savunma
+  hattıdır. [`deploy/nginx.conf.example`](deploy/nginx.conf.example) `/api/auth/`
+  (30/dk, ani 20), `/api/analyze/` (60/dk, ani 30) ve `/api/contact-requests/`
+  gönderimi (10/dk, ani 5) için hazır bölgeler içerir; aşılınca nginx 429 döner.
+  Oranlar Django'nunkinden gevşektir, normalde Türkçe 429'u Django verir. Aynı
+  dosyada API gövdeleri `client_max_body_size 64k` ile sınırlıdır; yalnızca
+  tehdit kaynağı listesini düzenleyen `/api/threat-sources/` 16 MB alır.
 
 ### Uç noktalar
 
