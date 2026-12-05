@@ -400,7 +400,9 @@ SPECTACULAR_SETTINGS = {
 # Varsayılan kaynakların, USOM'un, UT1'in ve resmî kumar sicilinin sunucuları zaten izinlidir (shield/fetchers.py).
 FAMSECUR_SOURCE_EXTRA_HOSTS = env_list("FAMSECUR_SOURCE_EXTRA_HOSTS")
 
-CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+# Varsayılan: geliştirmede (DEBUG açık) Vite'in adresleri, üretimde boş liste. Üretimde arayüz ile API aynı
+# adresteyse CORS gerekmez; farklı adresteyse arayüzün adresi açıkça yazılmalıdır.
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173" if DEBUG else "")
 # Yenileme çerezinin farklı adresteki arayüzden gelen isteklerle de gönderilebilmesi için.
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")

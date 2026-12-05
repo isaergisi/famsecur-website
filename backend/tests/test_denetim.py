@@ -720,3 +720,22 @@ class SourceUrlParsingTests(BaseAPITest):
         with mock.patch.object(fetchers.socket, "getaddrinfo", side_effect=AssertionError("ad çözüldü")), \
                 self.assertRaises(fetchers.UnsafeSourceURL):
             fetchers._PinnedHTTPSConnection("evil.example/@raw.githubusercontent.com").connect()
+
+
+PRINT_CORS = "from django.conf import settings; print(settings.CORS_ALLOWED_ORIGINS)"
+
+
+class HardeningSettingsTests(BaseAPITest):
+    """Sertleştirme (raporun 7. bölümü)."""
+
+    def test_cors_default_is_empty_in_production(self):
+        # 7.1: localhost kaynakları yalnızca DEBUG açıkken varsayılan.
+        import os
+
+        self.assertNotIn("CORS_ALLOWED_ORIGINS", os.environ)
+        result = run_manage("shell", "-c", PRINT_CORS, **PROD_ENV)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "[]", result.stderr)
+        result = run_manage("shell", "-c", PRINT_CORS, **PROD_ENV, CORS_ALLOWED_ORIGINS="https://famsecur.com")
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "['https://famsecur.com']", result.stderr)
+        result = run_manage("shell", "-c", PRINT_CORS, DJANGO_DEBUG="1")
+        self.assertIn("http://localhost:5173", result.stdout)

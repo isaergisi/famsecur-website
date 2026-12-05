@@ -784,7 +784,7 @@ komut uyarı yazar.
 ### Üretim notları
 
 `DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS`,
-`REDIS_URL` ve `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
+`REDIS_URL` ve (arayüz API'den farklı bir adresteyse) `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
 tanımsız bırakın ya da `0` yapın. `DEBUG` kapalıyken iki gizli anahtardan
 biri eksikse, depodaki geliştirme anahtarlarından birine eşitse, 50
 karakterden kısaysa ya da iki anahtar birbirine eşitse sunucu
@@ -819,6 +819,7 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `DJANGO_JWT_SIGNING_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Erişim ve yenileme anahtarlarının (JWT) imza anahtarı. Aynı kurallar; ayrıca `DJANGO_SECRET_KEY`'e eşit olamaz. Değiştirilirse bütün oturumlar kapanır, herkes yeniden giriş yapar |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Virgülle ayrılmış, sitenin yanıt vereceği alan adları, ör. `famsecur.com,www.famsecur.com` |
 | `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
+| `CORS_ALLOWED_ORIGINS` | `DEBUG` açıkken `http://localhost:5173,http://127.0.0.1:5173`, kapalıyken boş | Virgülle ayrılmış, API'ye çerezle (credentials) istek atabilecek arayüz adresleri. Arayüz ile API aynı adresteyse üretimde boş kalabilir |
 | `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com`. `CORS_ALLOWED_ORIGINS` ile birlikte giriş/kayıt/yenileme/çıkış uçlarının kabul ettiği `Origin` değerlerini de belirler (sitenin kendi adresi her zaman kabul edilir) |
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
 | `DJANGO_SECURE_HSTS_SECONDS` | `3600` | HSTS süresi. Site HTTPS'te sorunsuz çalışınca kademeli artırın (ör. `86400`, sonra `31536000`) |
