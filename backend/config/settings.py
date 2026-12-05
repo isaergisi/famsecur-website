@@ -62,6 +62,20 @@ def env_list(name, default=""):
     """Virgülle ayrılmış ortam değişkenini boş öğeler olmadan listeye çevirir."""
     return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
 
+
+def env_positive_int(name, default):
+    """Pozitif tam sayı ortam değişkeni; tanımsız ya da boşsa varsayılan. Geçersizse sunucu açılmaz."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ImproperlyConfigured(f"{name} ortam değişkeni pozitif bir tam sayı olmalıdır (verilen: {raw!r}).")
+    return value
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -261,11 +275,17 @@ REST_FRAMEWORK = {
         "public_analyze": "30/minute",
         "contact": "5/hour",
         "auth": "20/minute",
+        "password_change": "5/hour",
         "blocked_domains": "60/minute",
         "admin_blocked_domains": "120/minute",
         "threat_summary": "30/minute",
     },
 }
+
+# Hesap bazlı giriş sınırı (config.throttling.LoginFailureLimiter): aynı e-postaya bu kadar dakikada bu
+# kadar başarısız denemeden sonra, pencere kayana kadar giriş 429 döner. IP sınırından (auth) bağımsızdır.
+FAMSECUR_LOGIN_MAX_FAILURES = env_positive_int("FAMSECUR_LOGIN_MAX_FAILURES", 10)
+FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES = env_positive_int("FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES", 15)
 
 SIMPLE_JWT = {
     "SIGNING_KEY": JWT_SIGNING_KEY,

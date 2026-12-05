@@ -2,7 +2,7 @@ from django.conf import settings
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer
 from rest_framework import generics, serializers, status, viewsets
-from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.exceptions import AuthenticationFailed, Throttled
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -12,6 +12,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from config.schema import AUTH_ERRORS, E400, E401, E404, E429
+from config.throttling import LoginFailureLimiter
 
 from .models import User
 from .permissions import IsAdminRole, TrustedOrigin
@@ -126,7 +127,21 @@ class LoginView(TokenObtainPairView):
     throttle_scope = "auth"
 
     def post(self, request, *args, **kwargs):
-        response = super().post(request, *args, **kwargs)
+        # IP sınırına (auth) ek olarak hesap bazlı başarısız deneme sınırı (FS-001).
+        email = request.data.get("email") if isinstance(request.data, dict) else None
+        limiter = LoginFailureLimiter(email) if isinstance(email, str) and email.strip() else None
+        if limiter is not None:
+            wait = limiter.wait()
+            if wait is not None:
+                raise Throttled(wait=wait)
+        try:
+            response = super().post(request, *args, **kwargs)
+        except AuthenticationFailed:
+            if limiter is not None:
+                limiter.record_failure()
+            raise
+        if limiter is not None:
+            limiter.reset()
         refresh = response.data.pop("refresh", None)
         if refresh:
             set_refresh_cookie(response, refresh)
@@ -206,9 +221,12 @@ class MeView(generics.RetrieveUpdateAPIView):
     description="Şifreyi değiştirir ve kullanıcının bütün yenileme anahtarlarını kara listeye alır; diğer cihazlardaki "
                 "oturumlar en geç erişim anahtarının süresi (30 dk) dolunca kapanır. Bu oturum için yeni anahtarlar verilir.",
     request=ChangePasswordSerializer,
-    responses={200: inline_serializer("SifreYaniti", {"detail": serializers.CharField(), "access": serializers.CharField()}), 400: E400, 401: E401},
+    responses={200: inline_serializer("SifreYaniti", {"detail": serializers.CharField(), "access": serializers.CharField()}), 400: E400, 401: E401, 429: E429},
 )
 class ChangePasswordView(APIView):
+    # Kullanıcı başına (erişim anahtarını ele geçiren biri mevcut şifreyi sınırsız deneyemesin).
+    throttle_scope = "password_change"
+
     def post(self, request):
         serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)

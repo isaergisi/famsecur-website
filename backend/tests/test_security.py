@@ -292,8 +292,9 @@ class ForwardedForThrottleTests(BaseAPITest):
     """Hız sınırı istemcinin gönderdiği X-Forwarded-For başlığıyla atlatılamamalı."""
 
     def login_from(self, forwarded_for):
+        # Her denemede farklı hesap: hesap bazlı sınır (FS-001) değil, yalnızca IP sınırı ölçülür.
         return self.client.post(
-            "/api/auth/login/", {"email": "yok@example.com", "password": "Yanlis.123"},
+            "/api/auth/login/", {"email": f"yok-{forwarded_for}@example.com", "password": "Yanlis.123"},
             format="json", HTTP_X_FORWARDED_FOR=forwarded_for,
         )
 

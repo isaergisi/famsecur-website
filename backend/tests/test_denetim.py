@@ -3,6 +3,7 @@
 Her sınıfın adı ve belge metni ilgili bulgu kimliğini (FS-xxx) taşır. Testler ağa çıkmaz.
 """
 
+from unittest import mock
 from urllib.parse import urlencode
 
 from django.test import override_settings
@@ -103,3 +104,81 @@ class BrowsableApiTests(BaseAPITest):
             response = self.client.get(path)
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             self.assertIn("text/html", response["Content-Type"])
+
+
+class BruteForceTests(BaseAPITest):
+    """FS-001: parola deneme koruması IPv6 /64 döndürmeyle ve dağıtık IP'lerle atlatılamamalı."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.client.cookies.clear()
+
+    def login(self, email="veli@example.com", password="Yanlis.Sifre1", ip="203.0.113.1"):
+        return self.client.post(LOGIN, {"email": email, "password": password}, format="json", REMOTE_ADDR=ip)
+
+    def test_ipv6_addresses_in_same_64_share_the_limit(self):
+        # Her denemede /64 içinde farklı adres ve farklı hesap: yalnızca IP sınırı (auth 20/dk) devrede.
+        codes = [self.login(f"yok{i}@example.com", ip=f"2001:db8:1:2::{i + 1:x}").status_code for i in range(21)]
+        self.assertNotIn(status.HTTP_429_TOO_MANY_REQUESTS, codes[:20])
+        self.assertEqual(codes[20], status.HTTP_429_TOO_MANY_REQUESTS)
+        # Başka bir /64 ayrı sayılır.
+        self.assertEqual(self.login("baska@example.com", ip="2001:db8:1:3::1").status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_identity_normalization(self):
+        from config.throttling import client_network
+
+        self.assertEqual(client_network("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), "2001:db8:1:2::/64")
+        self.assertEqual(client_network("::ffff:198.51.100.7"), "198.51.100.7")
+        self.assertEqual(client_network("198.51.100.7"), "198.51.100.7")
+        self.assertEqual(client_network("bozuk"), "bozuk")
+
+    def assert_account_limit(self, email):
+        codes = [self.login(email, ip=f"198.51.100.{i + 1}").status_code for i in range(11)]
+        self.assertEqual(codes[:10], [status.HTTP_401_UNAUTHORIZED] * 10)
+        self.assertEqual(codes[10], status.HTTP_429_TOO_MANY_REQUESTS)
+        return self.login(email, ip="192.0.2.99")
+
+    def test_distributed_attempts_on_one_account_are_limited(self):
+        response = self.assert_account_limit("veli@example.com")
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(response.data["errors"], {})
+        # Büyük/küçük harf ve boşluk farkı ayrı hesap sayılmaz.
+        self.assertEqual(self.login(" VELI@example.com ", ip="192.0.2.98").status_code, 429)
+
+    def test_unknown_account_behaves_the_same(self):
+        known = self.assert_account_limit("veli@example.com")
+        unknown = self.assert_account_limit("olmayan@example.com")
+        self.assertEqual(known.status_code, unknown.status_code)
+        self.assertEqual(set(known.data), set(unknown.data))
+        self.assertEqual(known.data["detail"].split()[0], unknown.data["detail"].split()[0])
+
+    def test_success_resets_and_window_expires(self):
+        for i in range(9):
+            self.assertEqual(self.login(ip=f"198.51.100.{i + 1}").status_code, 401)
+        self.assertEqual(self.login(password="Guclu.Sifre123").status_code, status.HTTP_200_OK)
+        codes = [self.login(ip=f"198.51.101.{i + 1}").status_code for i in range(11)]
+        self.assertEqual(codes[:10], [401] * 10)
+        self.assertEqual(codes[10], 429)
+        # Kalıcı kilit yok: pencere (15 dk) geçince yeniden denenebilir.
+        from config import throttling
+
+        later = throttling.time.time() + 15 * 60 + 1
+        with mock.patch.object(throttling.time, "time", return_value=later):
+            self.assertEqual(self.login(password="Guclu.Sifre123").status_code, status.HTTP_200_OK)
+
+    @override_settings(FAMSECUR_LOGIN_MAX_FAILURES=2)
+    def test_limit_is_configurable(self):
+        codes = [self.login(ip=f"198.51.100.{i + 1}").status_code for i in range(3)]
+        self.assertEqual(codes, [401, 401, 429])
+
+    def test_change_password_is_limited_per_user(self):
+        self.login_as()
+        codes = [
+            self.client.post("/api/auth/change-password/",
+                             {"current_password": f"Yanlis.{i}", "new_password": "Yeni.Guclu.456"},
+                             format="json").status_code
+            for i in range(6)
+        ]
+        self.assertEqual(codes[:5], [status.HTTP_400_BAD_REQUEST] * 5)
+        self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)

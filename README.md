@@ -221,6 +221,8 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 | Uç nokta | Kapsam (`DEFAULT_THROTTLE_RATES`) | Sınır |
 | --- | --- | --- |
 | `/api/auth/register/`, `/api/auth/login/` | `auth` | 20/dk |
+| `/api/auth/login/` (aynı e-postaya başarısız deneme) | hesap bazlı, `FAMSECUR_LOGIN_MAX_FAILURES` / `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | 10 / 15 dk |
+| `/api/auth/change-password/` | `password_change` (kullanıcı başına) | 5/saat |
 | `/api/analyze/` | `public_analyze` | 30/dk |
 | `/api/contact-requests/` (gönderme) | `contact` | 5/saat |
 | `/api/blocked-domains/` | `blocked_domains` | 60/dk |
@@ -230,7 +232,22 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
-Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağını
+**Hesap bazlı giriş sınırı.** IP sınırı dağıtık bir saldırganı (botnet, vekil
+havuzu) durdurmaz. Bu yüzden aynı e-posta adresine 15 dakika içinde 10
+başarısız giriş denemesi olunca, pencere kayana kadar o adrese yapılan girişler
+(doğru şifreyle olsa bile) 429 alır. Yalnızca başarısız denemeler sayılır,
+başarılı giriş sayacı sıfırlar; kalıcı kilit yoktur. Sayaç hesabın var olup
+olmamasına bakmaz ve aynı 429'u döndürür, yani hesap varlığını sızdırmaz.
+Önbellekte e-posta değil, küçük harfe çevrilmiş e-postanın SHA-256 özeti tutulur.
+Kalan risk: bir saldırgan belirli bir hesaba her 15 dakikada 10 yanlış deneme
+göndererek o hesabın girişini yavaşlatabilir (kalıcı kilitten bilerek kaçınıldı).
+
+Oturum açmış kullanıcının sınırları (ör. `password_change`) kullanıcı
+kimliğine, diğerleri istemcinin IP adresine göre sayılır. IPv6 adreslerinde
+kimlik adresin tamamı değil **/64 ağıdır**: bir istemcinin elinde genellikle
+bütün bir /64 blok olduğundan, aksi hâlde her istekte farklı adres kullanarak
+sınırı atlatabilirdi. IPv4-mapped adresler (`::ffff:198.51.100.7`) IPv4
+sayılır. Adresin nereden okunacağını
 `DJANGO_NUM_PROXIES` ortam değişkeni belirler (DRF'nin `NUM_PROXIES` ayarı):
 
 - **`0` (varsayılan):** `X-Forwarded-For` başlığı yok sayılır, bağlantının
@@ -731,6 +748,8 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
 | `REDIS_URL` | (yok; `DEBUG` kapalıyken zorunlu) | Hız sınırı sayaçlarının bütün worker'larda ortak tutulduğu Redis, ör. `redis://:sifre@127.0.0.1:6379/0` (TLS: `rediss://`, soket: `unix:///run/redis/redis.sock?db=0`). Şifre içerdiği için env dosyasının izni `600` olmalı (bkz. [`deploy/redis.md`](deploy/redis.md)) |
 | `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
+| `FAMSECUR_LOGIN_MAX_FAILURES` | `10` | Hesap bazlı giriş sınırı: pencere içinde aynı e-postaya izin verilen başarısız deneme sayısı (bkz. [Hız sınırları](#hız-sınırları)) |
+| `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Hesap bazlı giriş sınırının penceresi (dakika). İkisi de pozitif tam sayı olmalı, yoksa sunucu açılmaz |
 | `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield` ve `django.security` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 
 Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit

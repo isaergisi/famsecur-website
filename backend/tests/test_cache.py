@@ -175,7 +175,11 @@ class FailOpenThrottleTests(BaseAPITest):
                     self.assertIn("kapsam: auth", logs.output[0])
 
     def test_login_works_while_redis_is_down(self):
+        # Hesap bazlı giriş sınırı (LoginFailureLimiter) da aynı önbelleği kullanır; o da hatada geçirir.
+        broken = mock.Mock(**{"get.side_effect": RedisConnectionError("Error 111 connecting"),
+                              "set.side_effect": RedisConnectionError("Error 111 connecting")})
         with self.broken_cache("get", RedisConnectionError("Error 111 connecting")), \
+                mock.patch("config.throttling.cache", broken), \
                 self.assertLogs("config.throttling", "ERROR"):
             for _ in range(25):  # sınır 20/dk; Redis düşükken sınır yok (bilinen, kabul edilen risk)
                 self.assertEqual(self.login().status_code, 401)
