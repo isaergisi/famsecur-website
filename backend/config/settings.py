@@ -109,6 +109,7 @@ MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "config.middleware.RejectNullCharactersMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -220,8 +221,14 @@ LOGGING = {
         "console": {"class": "logging.StreamHandler", "formatter": "standard"},
     },
     "loggers": {
-        name: {"handlers": ["console"], "level": DJANGO_LOG_LEVEL, "propagate": False}
-        for name in ("config", "shield", "django.security", "famsecur.audit")
+        **{
+            name: {"handlers": ["console"], "level": DJANGO_LOG_LEVEL, "propagate": False}
+            for name in ("config", "shield", "django.security", "famsecur.audit")
+        },
+        # Yakalanmayan istisnalar (500) traceback'iyle. Django'nun varsayılanında DEBUG kapalıyken bu kayıtlar
+        # yalnızca mail_admins'e gider; ADMINS boş olduğu için hiçbir yere yazılmıyordu (FS-009). 4xx
+        # uyarıları (WARNING) gürültü olmasın diye yazılmaz.
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
     },
 }
 

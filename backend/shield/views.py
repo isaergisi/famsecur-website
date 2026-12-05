@@ -64,6 +64,21 @@ OpenApiResponse_CHECK = inline_serializer("DegerlendirmeYaniti", {
 })
 
 
+# Veritabanındaki tam sayı kimliklerin (BigAutoField) üst sınırı; daha büyük değer SQLite'ta OverflowError verir.
+MAX_ID = 2**63 - 1
+
+
+def positive_int_param(value, name, label):
+    """Sorgu parametresini pozitif tam sayıya çevirir; olmazsa 500 yerine alan bazlı 400 (FS-009)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if not 0 < number <= MAX_ID:
+        raise ValidationError({name: [f"{label} pozitif bir tam sayı olmalı."]})
+    return number
+
+
 def family_of(user) -> Family:
     try:
         return user.family
@@ -252,7 +267,7 @@ class BlockEventViewSet(
         if params.get("action"):
             qs = qs.filter(action=params["action"])
         if params.get("device"):
-            qs = qs.filter(device_id=params["device"])
+            qs = qs.filter(device_id=positive_int_param(params["device"], "device", "Cihaz kimliği"))
         if params.get("search"):
             qs = qs.filter(domain__icontains=params["search"])
         return qs
@@ -636,15 +651,19 @@ class ConsentView(APIView):
     def post(self, request):
         from accounts.serializers import LEGAL_VERSION
 
+        if not isinstance(request.data, dict):
+            raise ValidationError("İstek gövdesi bir JSON nesnesi olmalı.")
         kind = request.data.get("kind")
-        give = bool(request.data.get("give"))
-        if kind not in REVOCABLE_CONSENTS:
-            return Response({"detail": "Bu onay panelden değiştirilemez."}, status=status.HTTP_400_BAD_REQUEST)
+        give = request.data.get("give", False)
+        if not isinstance(give, bool):
+            raise ValidationError({"give": ["true veya false olmalı."]})
+        if not isinstance(kind, str) or kind not in REVOCABLE_CONSENTS:
+            return Response({"detail": "Bu onay panelden değiştirilemez.", "errors": {}}, status=status.HTTP_400_BAD_REQUEST)
         family = family_of(request.user)
         active = request.user.consents.filter(kind=kind, withdrawn_at__isnull=True)
         if give:
             if kind == ConsentRecord.Kind.PLUS_SUMMARY and family.plan != Family.Plan.PLUS:
-                return Response({"detail": "Günlük özet yalnızca Aile Plus paketinde vardır."}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "Günlük özet yalnızca Aile Plus paketinde vardır.", "errors": {}}, status=status.HTTP_400_BAD_REQUEST)
             if not active.exists():
                 ConsentRecord.objects.create(user=request.user, kind=kind, version=LEGAL_VERSION)
         else:

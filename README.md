@@ -170,6 +170,10 @@ Tüm hatalar aynı biçimde ve Türkçe döner (`config/exceptions.py`):
 hatası yoksa `{}`). Arayüz `errors` içindeki mesajları ilgili form alanının
 altında, diğer hataları uyarı kutusu veya bildirim (toast) olarak gösterir.
 
+Sorgu parametreleri de doğrulanır: ör. `?device=abc` ya da NUL karakteri
+içeren bir arama 500 değil 400 döner. Yine de oluşan 500'ler `django.request`
+logger'ıyla traceback'leriyle standart hataya yazılır.
+
 Kullanılan HTTP durum kodları: 200, 201, 204, 400 (geçersiz veri), 401 (giriş
 yok veya anahtar geçersiz), 403 (yetki yok), 404 (kayıt yok ya da başka bir
 aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
@@ -829,7 +833,7 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_MAX_WHITELIST` | `1000` | Aile başına en fazla beyaz liste kaydı |
 | `FAMSECUR_MAX_BLOCKLIST` | `1000` | Aile başına en fazla engel listesi kaydı |
 | `FAMSECUR_SESSION_MAX_DAYS` | `30` | Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir (bkz. [Oturum yönetimi](#oturum-yönetimi)) |
-| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield`, `django.security` ve `famsecur.audit` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
+| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield`, `django.security` ve `famsecur.audit` logger'larının seviyesi (`django.request` her zaman `ERROR`: yakalanmayan istisnalar, yani 500'ler, traceback'iyle yazılır): `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 
 Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
 kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama

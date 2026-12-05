@@ -538,3 +538,52 @@ class AdminHierarchyTests(BaseAPITest):
         with self.assertLogs("famsecur.audit", "WARNING") as denied:
             self.client.delete(f"/api/admin/users/{self.root.pk}/")
         self.assertIn("reddedildi", denied.output[0])
+
+
+class InputValidationTests(BaseAPITest):
+    """FS-009: doğrulanmayan girdiler 500 değil 400 dönmeli; 500'ler (traceback) loglanmalı."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.login_as()
+        self.client.raise_request_exception = False
+
+    def test_invalid_device_filter_returns_400(self):
+        for value in ("abc", "1.5", "9" * 30, "-1", "0"):
+            with self.subTest(value=value):
+                response = self.client.get("/api/events/", {"device": value})
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("device", response.data["errors"])
+        self.assertEqual(self.client.get("/api/events/", {"device": "5"}).status_code, status.HTTP_200_OK)
+
+    def test_non_object_consent_body_returns_400(self):
+        for body in ([1], "x", 5, {"kind": ["plus_ozet"], "give": True}, {"kind": {"a": 1}},
+                     {"kind": "ticari_ileti", "give": "evet"}):
+            with self.subTest(body=body):
+                response = self.client.post("/api/consents/", body, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertEqual(set(response.data), {"detail", "errors"})
+        response = self.client.post("/api/consents/", {"kind": "ticari_ileti", "give": True}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_null_character_in_query_returns_400(self):
+        # PostgreSQL metin sorgusunda NUL karakterini reddeder (ValueError → 500); SQLite'ta da 400 olmalı.
+        for path, param in (("/api/events/", "search"), ("/api/events/", "category"), ("/api/whitelist/", "search"),
+                            ("/api/blocklist/", "search"), ("/api/admin/users/", "search")):
+            with self.subTest(path=path, param=param):
+                response = self.client.get(path, {param: "a\x00b"})
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("geçersiz karakter", response.json()["detail"])
+
+    def test_server_errors_are_logged(self):
+        import logging
+
+        logger = logging.getLogger("django.request")
+        self.assertTrue(any(isinstance(h, logging.StreamHandler) for h in logger.handlers))
+        self.assertLessEqual(logger.level, logging.ERROR)
+        with mock.patch("shield.views.check_domain", side_effect=RuntimeError("beklenmeyen hata")), \
+                self.assertLogs("django.request", "ERROR") as logs:
+            response = self.client.post("/api/check/", {"domain": "ornek.com"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertIn("RuntimeError", "\n".join(logs.output))
