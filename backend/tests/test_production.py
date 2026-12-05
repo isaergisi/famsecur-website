@@ -110,6 +110,25 @@ class ApiDocsAccessTests(APITestCase):
         self.client.force_login(self.admin)  # /django-admin/ girişiyle açılan oturumun aynısı
         self.assert_codes(200)
 
+    def admin_site_login(self, email):
+        """Gerçek /django-admin/ giriş formunu kullanır (force_login değil)."""
+        return self.client.post("/django-admin/login/?next=/api/docs/",
+                                {"username": email, "password": "Guclu.Sifre123", "next": "/api/docs/"})
+
+    @override_settings(FAMSECUR_API_DOCS="admin")
+    def test_admin_mode_with_real_django_admin_login(self):
+        response = self.admin_site_login("yonetici@example.com")
+        self.assertRedirects(response, "/api/docs/", fetch_redirect_response=False)
+        self.assert_codes(200)
+
+    @override_settings(FAMSECUR_API_DOCS="admin")
+    def test_admin_without_is_staff_cannot_open_docs_in_browser(self):
+        User.objects.filter(pk=self.admin.pk).update(is_staff=False)
+        response = self.admin_site_login("yonetici@example.com")
+        self.assertEqual(response.status_code, 200)  # giriş formu hatayla yeniden gösterilir
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assert_codes(403)
+
     @override_settings(FAMSECUR_API_DOCS="admin")
     def test_admin_mode_allows_admin_jwt_for_schema(self):
         self.jwt_login("yonetici@example.com")

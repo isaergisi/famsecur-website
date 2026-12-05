@@ -130,8 +130,20 @@ modunda Swagger ve ReDoc tarayıcıda açıldığı için JWT başlığı gönde
 yüzden yönetici önce `/django-admin/` adresinden giriş yapar, aynı tarayıcıda
 açılan Django oturumuyla `/api/docs/` ve `/api/redoc/` açılır (giriş
 yapılmamışsa sayfa giriş bağlantısı gösterir). `/django-admin/` girişi
-hesabın `is_staff` olmasını ister; `createsuperuser` ile açılan yöneticilerde
-bu zaten açıktır. curl veya Postman gibi istemciler `/api/schema/` adresini
+hesabın `is_staff` olmasını ister: **Swagger'ı tarayıcıda açacak yönetici
+hesabının `is_staff=True` olması gerekir.** `createsuperuser` ve `seed_demo`
+ile açılan yöneticilerde bu alan zaten açıktır; yönetim panelinden yönetici
+yapılan hesaplarda ise kendiliğinden açılmaz (bilerek: `is_staff` Django
+admin'e de erişim verir). Açmak için `/django-admin/` içinde kullanıcının
+"Yetki" bölümündeki `is_staff` kutusunu işaretleyin ya da kabukta şunu
+çalıştırın:
+
+```bash
+python manage.py shell -c "from accounts.models import User; User.objects.filter(email='yonetici@ornek.com').update(is_staff=True)"
+```
+
+`is_staff` kapalı bir yönetici `/django-admin/` girişini yapamaz ve tarayıcıda
+belge adreslerinden 403 alır. curl veya Postman gibi istemciler `/api/schema/` adresini
 yönetici hesabının JWT erişim anahtarıyla (`Authorization: Bearer ...`) da
 alabilir. Üretimde belgenin açıklamasında demo hesap bilgileri yer almaz.
 
@@ -544,7 +556,8 @@ komut uyarı yazar.
 kullanmayın: `seed_demo` ve `seed_families` üretimde `--force` olmadan
 çalışmaz. API belgesi (`/api/schema/`, `/api/docs/`, `/api/redoc/`) üretimde
 varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
-`FAMSECUR_API_DOCS=admin` verin (bkz. [API uç noktaları](#api-uç-noktaları)).
+`FAMSECUR_API_DOCS=admin` verin. Bu modda belgeyi tarayıcıda açacak yönetici
+hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-noktaları)).
 
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
@@ -663,7 +676,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       96 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
+  tests/       98 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
