@@ -345,13 +345,28 @@ def parse_list(text: str) -> set[str]:
     return domains
 
 
+# Bir UT1 kategori arşivinde birkaç dosya bulunur (domains, urls, usage...); bu sınır çok üstündedir.
+UT1_MAX_MEMBERS = 1000
+
+
 def fetch_ut1(timeout: int = DEFAULT_TIMEOUT) -> dict[str, str]:
     """UT1 listelerini indirir; alan adı → FamSecur kategorisi döndürür."""
     found: dict[str, str] = {}
     for name, category in UT1_CATEGORIES.items():
         data = _get(UT1_DOWNLOAD.format(name=name), timeout)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-            member = next((m for m in archive.getmembers() if m.isfile() and m.name.endswith("/domains")), None)
+            # Üyeler akış hâlinde ve sayılarak okunur (FS-008): getmembers() bütün arşivi açıp her üye için bir
+            # TarInfo tutuyordu; boş üyeler çok iyi sıkıştığı için 2 MB'lık bir arşiv 300.000 üye taşıyabilir.
+            member = None
+            for count, candidate in enumerate(archive, 1):
+                if count > UT1_MAX_MEMBERS:
+                    raise ValueError(
+                        f"UT1 '{name}' arşivinde beklenenden fazla dosya var (en fazla {UT1_MAX_MEMBERS}); "
+                        "liste değiştirilmedi."
+                    )
+                if candidate.isfile() and candidate.name.endswith("/domains"):
+                    member = candidate
+                    break
             if member is None:
                 raise ValueError(f"UT1 '{name}' arşivinde domains dosyası yok.")
             # Sıkıştırma bombasına karşı açılan dosya da MAX_BYTES ile sınırlanır: önce başlıktaki boyut,

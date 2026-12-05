@@ -587,3 +587,61 @@ class InputValidationTests(BaseAPITest):
             response = self.client.post("/api/check/", {"domain": "ornek.com"}, format="json")
         self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         self.assertIn("RuntimeError", "\n".join(logs.output))
+
+
+def ut1_archive(empty_members, domains=b"ornek-bahis.com\nikinci-bahis.com\n", domains_first=False):
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        def add_domains():
+            info = tarfile.TarInfo("gambling/domains")
+            info.size = len(domains)
+            archive.addfile(info, io.BytesIO(domains))
+
+        if domains_first:
+            add_domains()
+        for i in range(empty_members):
+            archive.addfile(tarfile.TarInfo(f"gambling/bos{i}"), io.BytesIO(b""))
+        if not domains_first:
+            add_domains()
+    return buffer.getvalue()
+
+
+class Ut1ArchiveMemberLimitTests(BaseAPITest):
+    """FS-008: UT1 arşivindeki üye sayısı sınırlı olmalı (akış hâlinde okunur, getmembers() yok)."""
+
+    def fetch(self, data):
+        from shield import fetchers
+
+        with mock.patch.object(fetchers, "_get", return_value=data), \
+                mock.patch.object(fetchers, "UT1_CATEGORIES", {"gambling": "gambling"}):
+            return fetchers.fetch_ut1()
+
+    def test_archive_with_too_many_members_is_rejected(self):
+        from shield import fetchers
+
+        self.assertEqual(fetchers.UT1_MAX_MEMBERS, 1000)
+        with self.assertRaisesRegex(ValueError, r"beklenenden fazla dosya var \(en fazla 1000\); liste değiştirilmedi"):
+            self.fetch(ut1_archive(1000))
+
+    def test_normal_archive_works(self):
+        expected = {"ornek-bahis.com": "gambling", "ikinci-bahis.com": "gambling"}
+        self.assertEqual(self.fetch(ut1_archive(5)), expected)
+        # domains dosyası bulununca okuma durur; arkasındaki üyeler sayılmaz.
+        self.assertEqual(self.fetch(ut1_archive(5000, domains_first=True)), expected)
+
+    def test_refresh_keeps_old_list_on_rejection(self):
+        from shield import fetchers
+        from shield.models import ThreatSource
+
+        source = ThreatSource.objects.create(name="UT1 bahis", category="gambling", domains="eski.com",
+                                             source_url=fetchers.UT1_DOWNLOAD.format(name="gambling"))
+        with mock.patch.object(fetchers, "_get", return_value=ut1_archive(1500)), \
+                mock.patch.object(fetchers, "UT1_CATEGORIES", {"gambling": "gambling"}), \
+                self.assertRaises(ValueError):
+            fetchers.refresh_source(source)
+        source.refresh_from_db()
+        self.assertEqual(source.domains, "eski.com")
+        self.assertIn("beklenenden fazla dosya", source.last_fetch_error)
