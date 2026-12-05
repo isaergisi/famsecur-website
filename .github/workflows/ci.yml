@@ -53,8 +53,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: backend/requirements.txt
-      - name: Bağımlılıkları kur
-        run: pip install -r requirements.txt
+      - name: Bağımlılıkları kur (kilit dosyası, özet doğrulamalı)
+        run: pip install --require-hashes -r requirements.txt
       - name: Testler
         run: python manage.py test tests
       - name: Eksik migration kontrolü
@@ -86,8 +86,10 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: pip-audit kur
         run: pip install pip-audit==2.10.1
+      # Kilit dosyasındaki sabit sürümler olduğu gibi taranır (çözümleme yok); aralıkların en yeni
+      # sürümlerini değil, gerçekte kurulacak sürümleri denetler.
       - name: Bilinen açıkları denetle (bulgu varsa iş kırmızı)
-        run: pip-audit -r backend/requirements.txt
+        run: pip-audit --require-hashes --disable-pip -r backend/requirements.txt
 
   frontend:
     name: frontend (Node ${{ matrix.node-version }})

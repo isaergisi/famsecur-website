@@ -185,9 +185,16 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
   bir anahtar tekrar kullanılırsa 401 döner.
 - **Çıkış** (`POST /api/auth/logout/`) yenileme anahtarını kara listeye alır ve
   çerezi siler. Anahtar yoksa ya da geçersizse 400 döner.
-- **Şifre değiştirilince** kullanıcının bütün yenileme anahtarları kara listeye
-  alınır; diğer cihazlar en geç 30 dakika içinde (erişim anahtarı dolunca)
-  oturumdan düşer. Şifreyi değiştiren oturuma yeni anahtar verilir.
+- **Şifre değiştirilince** (API, Django admin ya da `changepassword` komutuyla)
+  ve **yönetici hesabı pasifleştirince** kullanıcının `token_version` değeri
+  artar. Bu değer her erişim ve yenileme anahtarında claim olarak taşınır;
+  uyuşmayan anahtar 401 alır. Böylece diğer cihazlardaki oturumlar, **erişim
+  anahtarları dâhil, hemen** düşer (eskiden erişim anahtarı 30 dakika geçerli
+  kalıyordu) ve pasifleştirilen hesap yeniden açılsa da eski anahtarları geri
+  gelmez. Şifreyi değiştiren oturuma yeni anahtar verilir. Bu garanti kurulu
+  simplejwt sürümüne bağlı değildir; yenileme anahtarları ayrıca kara listeye
+  de alınır. `token_version` claim'i olmayan (bu değişiklikten önce verilmiş)
+  anahtarlar kabul edilmez.
 - **API yalnızca JSON gövde kabul eder** (`DEFAULT_PARSER_CLASSES`). Form
   (`application/x-www-form-urlencoded`) ve `multipart` gövdeler 415 döner:
   bu türler CORS ön-uçuşu gerektirmediği için başka bir sitedeki görünmez bir
@@ -422,7 +429,7 @@ kullanmamızın nedeni budur.
 
 ```bash
 cd backend
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 python -m ml.train_risk_model --download   # verileri indirir (~85 MB) ve eğitir, ~2 dk
 python manage.py test tests                # model testleri dâhil
 ```
@@ -486,7 +493,7 @@ PowerShell'dir). Önce proje klasörüne girin, ör. `cd C:\Users\Ad\famsecur-we
 cd backend
 py -m venv .venv                     # "py" yoksa: python -m venv .venv
 .venv\Scripts\Activate.ps1           # satır başında (.venv) görünmeli
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 $env:DJANGO_DEBUG = "1"              # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate             # oturum kara listesi tabloları da burada oluşur
 python manage.py seed_demo           # demo hesapları ve örnek veri
@@ -520,7 +527,7 @@ biriyle giriş yapın.
 - 2. terminal: `cd frontend`, `npm run dev`
 
 **Güncelleme çektikten sonra** (`git pull` ya da yeni dal) 1. terminalde
-`pip install -r requirements.txt` ve `python manage.py migrate` komutlarını
+`pip install --require-hashes -r requirements.txt` ve `python manage.py migrate` komutlarını
 bir kez çalıştırın; yeni paketler ve tablolar böyle gelir.
 
 Testler (1. terminalde, `.venv` etkinken):
@@ -537,7 +544,7 @@ Backend (1. terminal):
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 export DJANGO_DEBUG=1            # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate
 python manage.py seed_demo       # demo hesapları ve örnek veri
@@ -586,6 +593,31 @@ DATABASE_URL=postgres://famsecur:sifre@localhost:5432/famsecur python manage.py 
 
 PowerShell'de: `$env:DATABASE_URL = "postgres://famsecur:sifre@localhost:5432/famsecur"`.
 Gerekli `psycopg` sürücüsü `requirements.txt` ile kurulur.
+
+### Bağımlılık kilidi
+
+Python bağımlılıkları iki dosyadadır:
+
+- `backend/requirements.in`: doğrudan bağımlılıklar ve izin verilen aralıklar.
+  Alt sınırlar bilinen açığı olmayan sürümlerdir (ör. `djangorestframework-simplejwt>=5.5.1,<6`).
+- `backend/requirements.txt`: `pip-compile --generate-hashes` ile üretilen
+  kilit; dolaylı bağımlılıklar dâhil her paket tam sürüm ve SHA-256 özetiyle
+  sabittir. Kurulum her zaman bu dosyayla ve `--require-hashes` ile yapılır;
+  özeti tutmayan ya da kilitte olmayan bir paket kurulmaz. Ortamda önceden
+  kurulu eski bir sürüm de kilitteki sürüme getirilir.
+
+Kilit, CI'daki en düşük Python sürümüyle (3.11) üretilir; böylece aynı dosya
+3.11 ve 3.13'te kurulur (Django 6.x Python 3.12+ istediği için 3.13'te üretilen
+kilit 3.11'de kurulamaz; 3.11'de üretilen kilit Django 5.2 LTS'yi sabitler).
+Bir paketi eklemek ya da yükseltmek için `requirements.in`'i düzenleyip kilidi
+yeniden üretin. pip-tools yalnızca geliştirme aracıdır, sunucuya kurulmaz:
+
+```bash
+cd backend
+python3.11 -m venv /tmp/pip-tools && /tmp/pip-tools/bin/pip install pip-tools
+/tmp/pip-tools/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in
+# tek paketi yükseltmek için: ... --upgrade-package djangorestframework-simplejwt
+```
 
 ### Örnek aileler ve iletişim talepleri (isteğe bağlı)
 
@@ -913,7 +945,7 @@ yetkisiyle çalışır; SARIF yükleyen iki iş ayrıca `security-events: write`
 | İş | Ne denetler | Ne zaman kırmızı olur |
 | --- | --- | --- |
 | `backend-test` (Python 3.11, 3.13) | `python manage.py test tests` (Redis servisiyle; Redis entegrasyon testi burada koşar), eksik migration (`makemigrations --check --dry-run`), üretim ayarları (`check --deploy --fail-level WARNING`, anahtarlar iş içinde rastgele üretilir) | Test hatası, eksik migration ya da herhangi bir deploy uyarısı |
-| `backend-audit` | `pip-audit -r backend/requirements.txt`: Python bağımlılıklarında bilinen açıklar | Herhangi bir bulgu |
+| `backend-audit` | `pip-audit --require-hashes --disable-pip -r backend/requirements.txt`: kilit dosyasındaki sabit sürümlerde bilinen açıklar | Herhangi bir bulgu |
 | `frontend` (Node 20, 22) | `npm ci`, `npm run build` (prerender dâhil), CSP hash kontrolü, `npm audit --audit-level=high` | Build/CSP hatası ya da high/critical açık |
 | `secrets` | gitleaks 8.30.1 ile **tüm git geçmişinde** gizli bilgi (ikili dosya checksum'la doğrulanır) | Allowlist dışında bir bulgu |
 | `trivy` | Dosya sisteminde bağımlılık açığı, gizli bilgi ve yanlış yapılandırma (HIGH/CRITICAL, düzeltmesi olanlar); SARIF Security sekmesine yüklenir | HIGH/CRITICAL bulgu |
@@ -928,7 +960,7 @@ dosya ve satır yazar, trivy ve semgrep bulguları **Security → Code scanning*
 altında da görünür.
 
 1. **Gerçek açıksa** düzeltin: bağımlılıksa sürümü yükseltin (`npm install paket@sürüm`,
-   `requirements.txt`'te alt sınır), koddaysa kodu düzeltip test ekleyin. Gizli
+   `requirements.in`'de alt sınır ve kilidi yeniden üretme, bkz. [Bağımlılık kilidi](#bağımlılık-kilidi)), koddaysa kodu düzeltip test ekleyin. Gizli
    bilgi sızdıysa önce anahtarı iptal edip yenisini üretin; geçmişten silmek
    tek başına yetmez.
 2. **Yanlış pozitifse** yalnızca o bulguyu, gerekçesiyle bastırın (aşağıdaki

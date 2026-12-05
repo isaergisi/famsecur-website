@@ -182,3 +182,81 @@ class BruteForceTests(BaseAPITest):
         ]
         self.assertEqual(codes[:5], [status.HTTP_400_BAD_REQUEST] * 5)
         self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class SessionRevocationTests(BaseAPITest):
+    """FS-004: şifre değişince ve hesap pasifleştirilince bütün anahtarlar (erişim dâhil) hemen geçersiz olmalı;
+    bu garanti kurulu simplejwt sürümüne bağlı olmamalı (5.3.0-5.4.x döndürülmüş anahtarı kara listeye almıyordu)."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.client.cookies.clear()
+
+    def fresh_login(self):
+        response = self.client.post(LOGIN, CREDENTIALS, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.data["access"], response.cookies[COOKIE].value
+
+    def refresh(self, token):
+        self.client.cookies.clear()
+        return self.client.post(REFRESH, {"refresh": token}, format="json")
+
+    def me(self, access):
+        return self.client.get("/api/auth/me/", HTTP_AUTHORIZATION=f"Bearer {access}")
+
+    def change_password(self, access):
+        response = self.client.post(
+            "/api/auth/change-password/",
+            {"current_password": "Guclu.Sifre123", "new_password": "Yeni.Guclu.456"},
+            format="json", HTTP_AUTHORIZATION=f"Bearer {access}",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response
+
+    def test_rotated_refresh_is_rejected_after_password_change(self):
+        # Rapordaki akış: giriş → (başka cihazda) yenile → şifre değiştir → döndürülmüş anahtarla yenile.
+        access, _ = self.fresh_login()
+        _, other = self.fresh_login()
+        rotated = self.refresh(other)
+        self.assertEqual(rotated.status_code, status.HTTP_200_OK)
+        self.change_password(access)
+        response = self.refresh(rotated.cookies[COOKIE].value)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_old_access_token_is_rejected_after_password_change(self):
+        access, _ = self.fresh_login()
+        _, other = self.fresh_login()
+        other_access = self.refresh(other).data["access"]
+        new_access = self.change_password(access).data["access"]
+        for token in (access, other_access):
+            self.assertEqual(self.me(token).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.me(new_access).status_code, status.HTTP_200_OK)
+
+    def test_deactivated_user_tokens_stay_invalid_after_reactivation(self):
+        from accounts.models import User
+
+        access, refresh = self.fresh_login()
+        admin = User.objects.create_user("admin@example.com", "Guclu.Sifre123", role=User.Role.ADMIN)
+        user = User.objects.get(email="veli@example.com")
+        admin_access = self.client.post(LOGIN, {"email": admin.email, "password": "Guclu.Sifre123"},
+                                        format="json").data["access"]
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {admin_access}"}
+        url = f"/api/admin/users/{user.pk}/"
+        self.assertEqual(self.client.patch(url, {"is_active": False}, format="json", **auth).status_code, 200)
+        self.assertEqual(self.me(access).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.client.patch(url, {"is_active": True}, format="json", **auth).status_code, 200)
+        # Hesap yeniden açılınca pasifleştirmeden önceki anahtarlar geri gelmez.
+        self.assertEqual(self.me(access).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.refresh(refresh).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.me(self.fresh_login()[0]).status_code, status.HTTP_200_OK)
+
+    def test_tokens_without_version_claim_are_rejected(self):
+        # token_version claim'i olmayan (bu düzeltmeden önce verilmiş) anahtarlar kabul edilmez.
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        from accounts.models import User
+
+        legacy = RefreshToken.for_user(User.objects.get(email="veli@example.com"))
+        self.assertEqual(self.me(str(legacy.access_token)).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.refresh(str(legacy)).status_code, status.HTTP_401_UNAUTHORIZED)

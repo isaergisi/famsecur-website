@@ -15,7 +15,8 @@ from html import escape
 from django.conf import settings
 from django.http import Http404, HttpResponse, JsonResponse
 from rest_framework.exceptions import AuthenticationFailed
-from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from accounts.authentication import VersionedJWTAuthentication
 
 ADMIN_LOGIN_URL = "/django-admin/login/"
 FORBIDDEN_MESSAGE = "API belgesi yalnızca yöneticilere açıktır."
@@ -27,7 +28,7 @@ def _request_user(request):
     if user is not None and user.is_authenticated:
         return user
     try:
-        result = JWTAuthentication().authenticate(request)
+        result = VersionedJWTAuthentication().authenticate(request)
     except AuthenticationFailed:
         return None
     return result[0] if result else None

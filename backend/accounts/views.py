@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
@@ -23,6 +24,7 @@ from .serializers import (
     RegisterSerializer,
     UserSerializer,
 )
+from .tokens import VersionedRefreshToken, token_matches_user
 
 TAG = "Kimlik doğrulama"
 COOKIE_NOTE = (
@@ -45,6 +47,20 @@ RefreshRequest = inline_serializer(
         ),
     },
 )
+
+
+class VersionedTokenRefreshSerializer(TokenRefreshSerializer):
+    """Yenilemeden önce kullanıcının aktif olduğunu ve anahtarın token_version'ının güncel olduğunu
+    denetler (FS-004); simplejwt 5.3.x yenilemede is_active'e de bakmıyordu."""
+
+    token_class = VersionedRefreshToken
+
+    def validate(self, attrs):
+        refresh = self.token_class(attrs["refresh"])
+        user = User.objects.filter(pk=refresh.payload.get(jwt_settings.USER_ID_CLAIM)).first()
+        if user is None or not user.is_active or not token_matches_user(refresh, user):
+            raise AuthenticationFailed("Oturum geçersiz.", code="token_revoked")
+        return super().validate(attrs)
 
 
 def set_refresh_cookie(response, refresh):
@@ -105,7 +121,7 @@ class RegisterView(generics.CreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
-        refresh = RefreshToken.for_user(user)
+        refresh = VersionedRefreshToken.for_user(user)
         response = Response(
             {"user": UserSerializer(user).data, "access": str(refresh.access_token)},
             status=status.HTTP_201_CREATED,
@@ -166,7 +182,7 @@ class RefreshView(APIView):
         token = refresh_from_request(request)
         if not token:
             return session_expired("Oturum bulunamadı. Lütfen giriş yapın.")
-        serializer = TokenRefreshSerializer(data={"refresh": token})
+        serializer = VersionedTokenRefreshSerializer(data={"refresh": token})
         try:
             serializer.is_valid(raise_exception=True)
         except (TokenError, AuthenticationFailed, User.DoesNotExist):
@@ -218,8 +234,9 @@ class MeView(generics.RetrieveUpdateAPIView):
 @extend_schema(
     tags=[TAG],
     summary="Şifre değiştir",
-    description="Şifreyi değiştirir ve kullanıcının bütün yenileme anahtarlarını kara listeye alır; diğer cihazlardaki "
-                "oturumlar en geç erişim anahtarının süresi (30 dk) dolunca kapanır. Bu oturum için yeni anahtarlar verilir.",
+    description="Şifreyi değiştirir ve kullanıcının bütün yenileme anahtarlarını kara listeye alır; `token_version` "
+                "arttığı için diğer cihazlardaki oturumlar, erişim anahtarları dâhil, hemen kapanır. Bu oturum için "
+                "yeni anahtarlar verilir. Kullanıcı başına saatte 5 istekle sınırlıdır.",
     request=ChangePasswordSerializer,
     responses={200: inline_serializer("SifreYaniti", {"detail": serializers.CharField(), "access": serializers.CharField()}), 400: E400, 401: E401, 429: E429},
 )
@@ -232,9 +249,9 @@ class ChangePasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         # new_password, ChangePasswordSerializer.validate_new_password içinde denetlendi.
         request.user.set_password(serializer.validated_data["new_password"])  # nosemgrep: unvalidated-password
-        request.user.save(update_fields=["password"])
+        request.user.save(update_fields=["password", "token_version"])  # set_password token_version'ı artırdı
         blacklist_user_tokens(request.user)
-        refresh = RefreshToken.for_user(request.user)
+        refresh = VersionedRefreshToken.for_user(request.user)
         response = Response({"detail": "Şifreniz güncellendi.", "access": str(refresh.access_token)})
         return set_refresh_cookie(response, refresh)
 
