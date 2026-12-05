@@ -739,3 +739,48 @@ class HardeningSettingsTests(BaseAPITest):
         self.assertEqual(result.stdout.strip().splitlines()[-1], "['https://famsecur.com']", result.stderr)
         result = run_manage("shell", "-c", PRINT_CORS, DJANGO_DEBUG="1")
         self.assertIn("http://localhost:5173", result.stdout)
+
+
+class SchedulerLockPathTests(BaseAPITest):
+    """7.7: zamanlayıcı kilidi herkesin yazabildiği geçici klasörde değil, uygulamaya ait bir dizinde."""
+
+    def test_default_lock_is_inside_application_directory(self):
+        import os
+        import tempfile
+
+        from django.conf import settings
+
+        from shield import scheduler
+
+        with mock.patch.dict(os.environ, {"FAMSECUR_SCHEDULER_LOCK": ""}):
+            path = scheduler.lock_path()
+        self.assertEqual(path, os.path.join(settings.BASE_DIR, "var", "famsecur-scheduler.lock"))
+        self.assertFalse(path.startswith(tempfile.gettempdir()))
+
+    def test_default_directory_is_created(self):
+        import os
+        import tempfile
+
+        from shield import scheduler
+
+        base = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"FAMSECUR_SCHEDULER_LOCK": ""}), \
+                override_settings(BASE_DIR=base), mock.patch.object(scheduler, "_lock_handle", None):
+            self.assertTrue(scheduler.holds_lock())
+            self.assertTrue(os.path.isfile(os.path.join(base, "var", "famsecur-scheduler.lock")))
+            if os.name != "nt":
+                self.assertEqual(os.stat(os.path.join(base, "var")).st_mode & 0o777, 0o700)
+            scheduler._lock_handle.close()
+
+    def test_missing_custom_directory_gives_clear_error(self):
+        import os
+
+        from shield import scheduler
+
+        missing = "/olmayan-dizin-famsecur/zamanlayici.lock"
+        with mock.patch.dict(os.environ, {"FAMSECUR_SCHEDULER_LOCK": missing}), \
+                mock.patch.object(scheduler, "_lock_handle", None), \
+                self.assertLogs("shield.scheduler", "ERROR") as logs:
+            self.assertFalse(scheduler.holds_lock())
+        self.assertIn("FAMSECUR_SCHEDULER_LOCK", logs.output[0])
+        self.assertIn("/olmayan-dizin-famsecur", logs.output[0])

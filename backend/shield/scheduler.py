@@ -14,8 +14,9 @@ Açma/kapama: ``runserver`` ile kendiliğinden başlar. Başka bir sunucuda
 ``FAMSECUR_AUTO_UPDATE=0`` ortam değişkeni kullanılır.
 
 Tek süreç: Birden fazla gunicorn worker'ı açıksa görevleri yalnızca dosya
-kilidini (``FAMSECUR_SCHEDULER_LOCK``, varsayılan geçici klasörde
-``famsecur-scheduler.lock``) alan süreç çalıştırır. Diğerleri her uyanışta
+kilidini (``FAMSECUR_SCHEDULER_LOCK``, varsayılan ``backend/var/famsecur-scheduler.lock``) alan
+süreç çalıştırır. Kilit herkesin yazabildiği geçici klasörde (/tmp) tutulmaz: orada yerel bir
+kullanıcı dosyayı önceden açıp kilidi tutarak liste güncellemesini ve olay temizliğini durdurabilirdi. Diğerleri her uyanışta
 kilidi yeniden dener; kilit sahibi süreç kapanırsa görevi onlardan biri devralır.
 Kilit Linux/macOS'ta ``fcntl``, Windows'ta ``msvcrt`` ile alınır; ikisi de
 yoksa kilitsiz çalışılır.
@@ -24,7 +25,6 @@ yoksa kilitsiz çalışılır.
 import logging
 import os
 import sys
-import tempfile
 import threading
 import time
 from datetime import timedelta
@@ -38,6 +38,7 @@ try:
 except ImportError:  # Linux/macOS
     msvcrt = None
 
+from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
@@ -55,8 +56,29 @@ _lock_handle = None  # kilit dosyası süreç boyunca açık kalır; kapanınca 
 NO_LOCK = object()  # kilit mekanizması olmayan sistemlerde "kilit alındı" yerine döner
 
 
+def default_lock_path() -> str:
+    return os.path.join(settings.BASE_DIR, "var", "famsecur-scheduler.lock")
+
+
 def lock_path() -> str:
-    return os.environ.get("FAMSECUR_SCHEDULER_LOCK") or os.path.join(tempfile.gettempdir(), "famsecur-scheduler.lock")
+    return os.environ.get("FAMSECUR_SCHEDULER_LOCK") or default_lock_path()
+
+
+def prepare_lock_directory(path: str) -> bool:
+    """Varsayılan kilit dizinini (backend/var) yalnızca sahibine açık olarak oluşturur. Ortam değişkeniyle
+    verilen dizin yoksa oluşturulmaz (yanlış yazılmış olabilir); anlaşılır bir hata loglanır."""
+    directory = os.path.dirname(path)
+    if path == default_lock_path():
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        return True
+    if not os.path.isdir(directory):
+        logger.error(
+            "Zamanlayıcı kilit dizini yok (%s); görevler bu süreçte çalışmayacak. FAMSECUR_SCHEDULER_LOCK'u var olan "
+            "ve uygulamaya ait bir dizine ayarlayın (ör. systemd RuntimeDirectory ile /run/famsecur/scheduler.lock).",
+            directory,
+        )
+        return False
+    return True
 
 
 def try_lock(path: str):
@@ -82,8 +104,10 @@ def holds_lock() -> bool:
     """Bu süreç görev kilidine sahipse ya da kilidi şimdi alabildiyse True."""
     global _lock_handle
     if _lock_handle is None:
+        path = lock_path()
         try:
-            _lock_handle = try_lock(lock_path())
+            if prepare_lock_directory(path):
+                _lock_handle = try_lock(path)
         except OSError:
             logger.exception("Zamanlayıcı kilit dosyası açılamadı")
     return _lock_handle is not None

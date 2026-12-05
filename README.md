@@ -833,6 +833,7 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
 | `FAMSECUR_LOGIN_MAX_FAILURES` | `10` | Hesap bazlı giriş sınırı: pencere içinde aynı e-postaya izin verilen başarısız deneme sayısı (bkz. [Hız sınırları](#hız-sınırları)) |
 | `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Hesap bazlı giriş sınırının penceresi (dakika). İkisi de pozitif tam sayı olmalı, yoksa sunucu açılmaz |
+| `FAMSECUR_SCHEDULER_LOCK` | `backend/var/famsecur-scheduler.lock` | Arka plan zamanlayıcısının kilit dosyası; uygulamaya ait bir dizinde olmalı (bkz. "Zamanlanmış görevler") |
 | `FAMSECUR_CHECK_RATE` | `60/minute` | `/api/check/` için kullanıcı başına hız sınırı (DRF biçimi: `<sayı>/<second\|minute\|hour\|day>`; geçersizse sunucu açılmaz) |
 | `FAMSECUR_MAX_DEVICES` | `50` | Aile başına en fazla cihaz |
 | `FAMSECUR_MAX_WHITELIST` | `1000` | Aile başına en fazla beyaz liste kaydı |
@@ -859,8 +860,15 @@ python manage.py check --deploy
 ```
 
 **Zamanlanmış görevler.** Gunicorn birden fazla worker ile çalıştığında
-arka plan görevini yalnızca dosya kilidini alan tek bir süreç yürütür (kilit
-dosyası `FAMSECUR_SCHEDULER_LOCK` ile değiştirilebilir). Yine de üretimde
+arka plan görevini yalnızca dosya kilidini alan tek bir süreç yürütür. Kilit
+dosyası varsayılan olarak `backend/var/famsecur-scheduler.lock`'tur (dizin
+yoksa yalnızca sahibine açık olarak oluşturulur); `FAMSECUR_SCHEDULER_LOCK` ile
+değiştirilebilir, ör. systemd'nin `RuntimeDirectory=famsecur` ile açtığı
+`/run/famsecur/scheduler.lock`. Kilit herkesin yazabildiği `/tmp`'de tutulmaz:
+orada sunucudaki başka bir kullanıcı dosyayı önceden açıp kilidi tutarak liste
+güncellemesini ve saklama süresi dolan olayların silinmesini durdurabilirdi.
+Ortam değişkeniyle verilen dizin yoksa görevler o süreçte çalışmaz ve
+`shield.scheduler` logger'ına anlaşılır bir ERROR yazılır. Yine de üretimde
 önerilen yol, worker'larda zamanlayıcıyı `FAMSECUR_AUTO_UPDATE=0` ile kapatıp
 görevi işletim sisteminin zamanlayıcısına vermektir. `refresh_sources` komutu
 kaynakları yeniledikten sonra saklama süresi dolan engel olaylarını da siler,
