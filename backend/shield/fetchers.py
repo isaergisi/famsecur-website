@@ -238,7 +238,7 @@ def _get(url: str, timeout: int) -> bytes:
         except HTTPError:
             raise
         except (URLError, TimeoutError, socket.timeout, ConnectionError):
-            time.sleep(RETRY_DELAY)
+            time.sleep(RETRY_DELAY)  # nosemgrep: arbitrary-sleep (indirme yeniden denemesi arasında bekleme)
             return _download(url, timeout)
     except Exception as exc:
         exc.famsecur_url = url

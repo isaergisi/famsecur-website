@@ -90,7 +90,8 @@ SEED = 42
 
 def download(url: str, target: Path) -> None:
     print(f"İndiriliyor: {url}")
-    with urllib.request.urlopen(url, timeout=120) as response:
+    # url yalnızca SOURCES'taki sabit https adreslerinden gelir; kullanıcı girdisi değildir.
+    with urllib.request.urlopen(url, timeout=120) as response:  # nosemgrep: dynamic-urllib-use-detected
         data = response.read()
     if url.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:

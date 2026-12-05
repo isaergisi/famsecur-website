@@ -179,6 +179,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
         for key, value in validated_data.items():
             setattr(instance, key, value)
         if password:
-            instance.set_password(password)
+            # validate() şifreyi password_validation.validate_password ile zaten denetledi.
+            instance.set_password(password)  # nosemgrep: unvalidated-password
         instance.save()
         return instance

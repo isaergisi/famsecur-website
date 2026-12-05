@@ -67,14 +67,15 @@ class Command(DemoDataCommand):
             defaults={"first_name": "FamSecur", "last_name": "Yönetici", "role": User.Role.ADMIN, "is_staff": True},
         )
         if created:
-            admin.set_password("Admin.12345")
+            # Bilinen demo şifresi (README); komut üretimde --force olmadan çalışmaz (_demo_guard).
+            admin.set_password("Admin.12345")  # nosemgrep: unvalidated-password
             admin.save()
 
         parent, created = User.objects.get_or_create(
             email="ebeveyn@famsecur.com", defaults={"first_name": "Ayşe", "last_name": "Yılmaz"}
         )
         if created:
-            parent.set_password("Ebeveyn.12345")
+            parent.set_password("Ebeveyn.12345")  # nosemgrep: unvalidated-password (demo şifresi, yukarıya bkz.)
             parent.save()
             Family.create_with_defaults(owner=parent, name="Yılmaz Ailesi")
 
@@ -113,7 +114,7 @@ class Command(DemoDataCommand):
         )
         if not created:
             return
-        parent.set_password("Plus.12345")
+        parent.set_password("Plus.12345")  # nosemgrep: unvalidated-password (demo şifresi, üretimde --force gerekir)
         parent.save()
         family = Family.create_with_defaults(owner=parent, name="Aksoy Ailesi", plan=Family.Plan.PLUS)
         for kind in (ConsentRecord.Kind.CONTRACT, ConsentRecord.Kind.PRIVACY_NOTICE, ConsentRecord.Kind.TRIAL_TO_PAID,

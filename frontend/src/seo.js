@@ -127,6 +127,8 @@ export function headHtml(meta, path, siteUrl) {
     const a = Object.entries(attrs).map(([k, v]) => `${k}="${escapeHtml(v)}"`).join(" ");
     return `<${tag} ${a} data-seo />`;
   });
+  // Build sırasında depodaki sabit sayfa bilgilerinden üretilir; her değer escapeHtml'den geçer.
+  // nosemgrep: html-in-template-string, raw-html-join
   return [`<title>${escapeHtml(title)}</title>`, ...lines].join("\n    ");
 }
 

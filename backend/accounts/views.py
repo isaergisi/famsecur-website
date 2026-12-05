@@ -211,7 +211,8 @@ class ChangePasswordView(APIView):
     def post(self, request):
         serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        request.user.set_password(serializer.validated_data["new_password"])
+        # new_password, ChangePasswordSerializer.validate_new_password içinde denetlendi.
+        request.user.set_password(serializer.validated_data["new_password"])  # nosemgrep: unvalidated-password
         request.user.save(update_fields=["password"])
         blacklist_user_tokens(request.user)
         refresh = RefreshToken.for_user(request.user)

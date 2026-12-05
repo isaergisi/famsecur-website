@@ -29,7 +29,8 @@ function page(meta, urlPath, body, prerenderedPath) {
   const attr = prerenderedPath ? ` data-prerendered="${prerenderedPath}"` : "";
   return template
     .replace(SEO_BLOCK, `<!--seo-head-->\n    ${headHtml(meta, urlPath, SITE_URL)}\n    <!--/seo-head-->`)
-    .replace(ROOT, `<div id="root"${attr}>${body}</div>`);
+    // body React'in renderToString çıktısıdır (kaçırılmış), attr build'in kendi yoludur; kullanıcı girdisi yok.
+    .replace(ROOT, `<div id="root"${attr}>${body}</div>`); // nosemgrep: html-in-template-string
 }
 
 function write(file, html) {

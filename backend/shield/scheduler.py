@@ -62,7 +62,8 @@ def lock_path() -> str:
 def try_lock(path: str):
     """Dosya kilidini beklemeden almayı dener. Alınırsa açık dosyayı (ya da kilit mekanizması yoksa
     ``NO_LOCK``) döndürür; kilit başka bir süreçteyse ``None`` döner."""
-    if fcntl is None and msvcrt is None:
+    # Yanlış pozitif: iki farklı modülün (fcntl, msvcrt) yüklenemediği denetleniyor, aynı ifade değil.
+    if fcntl is None and msvcrt is None:  # nosemgrep: identical-is-comparison
         return NO_LOCK
     handle = open(path, "a+b")
     try:
@@ -131,11 +132,11 @@ def run_daily_tasks() -> None:
 
 
 def _loop() -> None:
-    time.sleep(FIRST_RUN_DELAY_SECONDS)
+    time.sleep(FIRST_RUN_DELAY_SECONDS)  # nosemgrep: arbitrary-sleep (arka plan iş parçacığının bilinçli beklemesi)
     while True:
         if holds_lock():
             run_daily_tasks()
-        time.sleep(WAKE_SECONDS)
+        time.sleep(WAKE_SECONDS)  # nosemgrep: arbitrary-sleep (zamanlayıcının uyanma aralığı)
 
 
 def should_start() -> bool:

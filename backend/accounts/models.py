@@ -9,7 +9,8 @@ class UserManager(BaseUserManager):
         if not email:
             raise ValueError("E-posta adresi zorunludur.")
         user = self.model(email=self.normalize_email(email).lower(), **extra_fields)
-        user.set_password(password)
+        # Şifre kuralları çağıran katmanda denetlenir (kayıt/kullanıcı serializer'ları, createsuperuser).
+        user.set_password(password)  # nosemgrep: unvalidated-password
         user.save(using=self._db)
         return user
 

@@ -1,0 +1,77 @@
+# gitleaks ayarı: varsayılan kuralların hepsi açık kalır; yalnızca depoda BİLEREK duran, gizli olmayan
+# değerler dosya yolu VE değerle (ikisi birden tutmalı) hariç tutulur. Yeni bir istisna eklerken aynı
+# biçimi koruyun: yalnızca o değer, yalnızca o dosya ve neden güvenli olduğunu anlatan bir yorum.
+# Bir kuralı tamamen kapatmayın, dosyayı/klasörü toptan hariç tutmayın.
+#
+# Her istisna targetRules ile yalnızca generic-api-key kuralına uygulanır: hedefsiz bir [[allowlists]]
+# küresel olur ve "paths" eşleşen dosyayı değer kontrolü yapmadan TOPTAN atlar (gitleaks 8.30'da denendi).
+# Bu dosyalara gerçek bir GitHub/AWS/Slack anahtarı ya da farklı bir değer yazılırsa yine yakalanır.
+
+[extend]
+useDefault = true
+
+# Geliştirme anahtarları: config/settings.py yalnızca DEBUG açıkken kullanır; DEBUG kapalıyken bu değerlere
+# eşit bir anahtarla sunucu açılmaz (secret_from_env, tests/test_production.py). Herkese açık olmaları kasıtlı.
+[[allowlists]]
+description = "DEV_SECRET_KEY ve DEV_JWT_SIGNING_KEY (yalnızca DEBUG açıkken, üretimde reddedilir)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^backend/config/settings\.py$''']
+regexes = [
+  '''^dev-only-insecure-key-change-me-in-production-0123456789$''',
+  '''^dev-only-insecure-jwt-signing-key-change-me-in-production-0123456789$''',
+]
+
+# Demo hesaplarının şifreleri: seed_demo/seed_families üretimde --force olmadan çalışmaz, API belgesi bu
+# şifreleri yalnızca DEBUG açıkken gösterir. README'de bilerek yayınlanır.
+[[allowlists]]
+description = "Demo hesap şifreleri (yalnızca geliştirme verisi)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^README\.md$''',
+  '''^backend/config/settings\.py$''',
+  '''^backend/content/management/commands/seed_(demo|families)\.py$''',
+  '''^backend/tests/test_production\.py$''',
+]
+regexes = ['''^(Admin|Ebeveyn|Aile|Plus)\.12345$''']
+
+# Testlerdeki sahte anahtarlar ve şifreler: yalnızca test veritabanında ve alt süreçlerde kullanılır,
+# hiçbir gerçek sistemde geçerli değildir. Değerler "test-icin", "yeni-ve", "Guclu.Sifre" gibi açıkça
+# sahte metinlerdir.
+[[allowlists]]
+description = "Testlerdeki sahte anahtarlar ve şifreler"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^backend/tests/test_[a-z_]+\.py$''']
+regexes = [
+  '''^test-icin-(sahte-ama-yeterince-uzun-bir-anahtar|ayri-ve-yeterince-uzun-bir-jwt-imza-anahtari)-[0-9]+$''',
+  '''^yeni-ve-yeterince-uzun-bir-jwt-imza-anahtari-0123456789$''',
+  '''^(Guclu\.Sifre123|Yeni\.Guclu\.456|Baska\.Sifre123)$''',
+]
+
+# Belgelerdeki ve testlerdeki örnek bağlantı adresleri: "sifre", "gizli" ve <...> yer tutucudur; adresler
+# localhost, *.example ya da örnek sunucu adıdır.
+[[allowlists]]
+description = "Örnek DATABASE_URL / REDIS_URL değerleri (yer tutucu şifreler)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^README\.md$''',
+  '''^backend/\.env\.example$''',
+  '''^backend/config/settings\.py$''',
+  '''^backend/tests/test_(security|cache)\.py$''',
+  '''^deploy/redis\.md$''',
+]
+regexes = [
+  '''(postgres|redis)://[a-z]*:(sifre|gizli|<uzun-rastgele-sifre>)@(localhost|sunucu|127\.0\.0\.1|[a-z.]+\.example)''',
+]
+
+# Yanlış pozitif: generic-api-key kuralı UT1 (Toulouse Capitole Üniversitesi) kara liste sunucusunun alan
+# adını anahtar sanıyor. Gizli bir değer değil, herkese açık bir sunucu adıdır.
+[[allowlists]]
+description = "UT1 kara liste sunucusunun alan adı"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^backend/shield/fetchers\.py$''']
+regexes = ['''^dsi\.univ-tlse1\.fr$''']
