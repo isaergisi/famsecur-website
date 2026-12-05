@@ -8,6 +8,12 @@ import sys
 def main():
     """Run administrative tasks."""
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+    # "manage.py test" ortam değişkeni gerektirmeden geliştirme ayarlarıyla (DJANGO_DEBUG=1, depodaki
+    # geliştirme anahtarları) çalışır; DJANGO_DEBUG açıkça verilmişse ona dokunulmaz. Sunucu wsgi.py/asgi.py
+    # ile açıldığı için bu dosyadan geçmez; DEBUG'ın varsayılanı orada ve diğer komutlarda kapalı kalır.
+    # Ortam değişkeni bu süreçte ayarlandığı için testlerin başlattığı alt süreçler de onu devralır.
+    if sys.argv[1:2] == ["test"]:
+        os.environ.setdefault("DJANGO_DEBUG", "1")
     try:
         from django.core.management import execute_from_command_line
     except ImportError as exc:

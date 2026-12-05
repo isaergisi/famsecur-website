@@ -198,6 +198,10 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
   ile `127.0.0.1` farklı site sayılır ve çerez gönderilmez.
 - Kara listedeki süresi dolmuş kayıtlar ara sıra
   `python manage.py flushexpiredtokens` ile temizlenebilir.
+- Anahtarlar `SECRET_KEY` ile değil, ayrı `DJANGO_JWT_SIGNING_KEY` ile
+  imzalanır (bkz. [Üretim notları](#üretim-notları)). Bu anahtar
+  değiştirilince verilmiş bütün anahtarlar geçersiz olur ve herkes yeniden
+  giriş yapar; `SECRET_KEY`'in değişmesi oturumları etkilemez.
 
 ### Hız sınırları
 
@@ -212,6 +216,23 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 
 Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
+
+Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağını
+`DJANGO_NUM_PROXIES` ortam değişkeni belirler (DRF'nin `NUM_PROXIES` ayarı):
+
+- **`0` (varsayılan):** `X-Forwarded-For` başlığı yok sayılır, bağlantının
+  adresi (`REMOTE_ADDR`) kullanılır. Django doğrudan internete açıksa ya da
+  `runserver` ile geliştirme yapıyorsanız böyle kalmalıdır. Aksi hâlde
+  saldırgan her istekte farklı bir `X-Forwarded-For` göndererek sınırları
+  tamamen atlatır.
+- **`1`:** Django tek bir ters vekilin (nginx, Caddy) arkasındadır; başlıktaki
+  son adres istemci sayılır. Bu durumda vekil, istemcinin gönderdiği başlığı
+  **ezmelidir**: nginx'te `proxy_set_header X-Forwarded-For $remote_addr;`
+  (`$proxy_add_x_forwarded_for` değil). Yoksa istemci başlığa istediği adresi
+  yazar. Hazır ayar: [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
+
+Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
+hatasıyla açılmaz.
 
 ### Uç noktalar
 
@@ -347,6 +368,25 @@ betiği sabit rastgelelik tohumu (`SEED = 42`) kullanır; aynı verilerle
 sürümüyle açılamazsa yukarıdaki komutla yeniden eğitmek yeterlidir; model
 yüklenemezse site çalışmaya devam eder, yalnızca yapay zekâ tahmini görünmez.
 
+**Özet dosyası (`backend/ml/model/domain_risk.sha256`).** `.joblib` dosyası
+aslında Python'un pickle biçimidir ve açılırken içine gömülmüş kodu
+çalıştırabilir; değiştirilmiş bir model dosyası sunucuda kod çalıştırmak
+demektir. Bu yüzden site modeli açmadan önce dosyanın SHA-256 özetini hesaplar
+ve beklenen değerle karşılaştırır. Beklenen değer `FAMSECUR_MODEL_SHA256` ortam
+değişkeninden, yoksa bu dosyadan (tek satır, yalnızca onaltılık özet) okunur.
+Özet tutmazsa ya da hiç yoksa model yüklenmez, günlüğe hata yazılır ve site
+yapay zekâ tahmini olmadan çalışır. Eğitim betiği modeli kaydettikten sonra
+özet dosyasını da yazar; modeli ve özet dosyasını **birlikte** commit'leyin.
+`backend/ml/model/` klasöründeki değişiklikler `.github/CODEOWNERS` ile depo
+sahibinin onayına bağlıdır. Model dosyasını yazabilen birinin özet dosyasını da
+değiştirebileceği sunucularda beklenen özeti `FAMSECUR_MODEL_SHA256` ile
+uygulama klasörünün dışında (ör. systemd `EnvironmentFile`) verin. Özeti elle
+hesaplamak için:
+
+```bash
+python -c "import hashlib; print(hashlib.sha256(open('ml/model/domain_risk.joblib','rb').read()).hexdigest())"
+```
+
 Dosyalar: `backend/ml/train_risk_model.py` (eğitim),
 `backend/ml/features.py` (eğitim ve tahminde ortak ön işleme),
 `backend/shield/ml_risk.py` (Django'da modeli yükleyip tahmin yapan yardımcı).
@@ -361,6 +401,15 @@ komutları yalnızca `backend` klasöründe, `npm` komutları yalnızca `fronten
 klasöründe çalıştırılır. `backend` klasöründe `npm` çalıştırmayın; orada
 `package.json` yoktur ve hata alırsınız.
 
+`DEBUG` varsayılan olarak **kapalıdır**. Geliştirmede backend komutlarını
+çalıştıracağınız terminalde önce `DJANGO_DEBUG=1` ayarlayın (aşağıdaki
+adımlarda var). Ayarlamazsanız Django üretim kurallarıyla açılmaya çalışır ve
+`DJANGO_SECRET_KEY ortam değişkeni üretimde (DJANGO_DEBUG=0) zorunludur`
+hatasıyla durur. Değişken yalnızca o terminalde geçerlidir; yeni bir terminal
+açınca tekrar ayarlayın. Tüm geliştirme değişkenlerinin listesi
+`backend/.env.example` dosyasındadır (proje `python-dotenv` kullanmaz, dosya
+kendiliğinden okunmaz). `python manage.py test` bu değişkene ihtiyaç duymaz.
+
 ### Windows'ta adım adım
 
 Aşağıdaki komutlar PowerShell içindir (VS Code terminali de varsayılan olarak
@@ -373,6 +422,7 @@ cd backend
 py -m venv .venv                     # "py" yoksa: python -m venv .venv
 .venv\Scripts\Activate.ps1           # satır başında (.venv) görünmeli
 pip install -r requirements.txt
+$env:DJANGO_DEBUG = "1"              # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate             # oturum kara listesi tabloları da burada oluşur
 python manage.py seed_demo           # demo hesapları ve örnek veri
 python manage.py runserver           # http://127.0.0.1:8000 — bu terminali açık bırakın
@@ -385,7 +435,8 @@ bir kez şunu çalıştırıp tekrar deneyin:
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 ```
 
-Komut İstemi (cmd) kullanıyorsanız etkinleştirme komutu `.venv\Scripts\activate.bat` olur.
+Komut İstemi (cmd) kullanıyorsanız etkinleştirme komutu `.venv\Scripts\activate.bat`,
+geliştirme modu komutu `set DJANGO_DEBUG=1` olur.
 
 **2. terminal: frontend** (yeni bir terminal açın, proje klasörüne girin)
 
@@ -400,7 +451,7 @@ biriyle giriş yapın.
 
 **Sonraki açılışlarda** yalnızca şunlar yeterlidir:
 
-- 1. terminal: `cd backend`, `.venv\Scripts\Activate.ps1`, `python manage.py runserver`
+- 1. terminal: `cd backend`, `.venv\Scripts\Activate.ps1`, `$env:DJANGO_DEBUG = "1"`, `python manage.py runserver`
 - 2. terminal: `cd frontend`, `npm run dev`
 
 **Güncelleme çektikten sonra** (`git pull` ya da yeni dal) 1. terminalde
@@ -422,10 +473,16 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+export DJANGO_DEBUG=1            # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate
 python manage.py seed_demo       # demo hesapları ve örnek veri
 python manage.py runserver       # http://127.0.0.1:8000
 ```
+
+Sonraki açılışlarda: `cd backend`, `source .venv/bin/activate`,
+`export DJANGO_DEBUG=1`, `python manage.py runserver`. `backend/.env.example`
+dosyasını `.env` olarak kopyalayıp düzenlediyseniz `export` yerine
+`set -a && . ./.env && set +a` ile hepsini birden yükleyebilirsiniz.
 
 Testler:
 
@@ -537,6 +594,25 @@ Tehdit kaynaklarında her satıra kayda özel kategori de yazılabilir
 (`ornek-bahis.com gambling`); Engellenen alan adları sayfasındaki kategori
 filtresi bu sayede tüm listelerde çalışır.
 
+**Kaynak adresi güvenliği.** Sunucunun, yöneticinin yazdığı adres üzerinden
+iç ağa ya da bulut meta veri servisine (`169.254.169.254`) istek atmaması için
+(SSRF) her indirmede:
+
+- yalnızca `https://` ve varsayılan bağlantı noktası (443) kabul edilir,
+- sunucu izin listesinde olmalıdır: yukarıdaki sekiz kaynağın sunucuları
+  (`raw.githubusercontent.com`, USOM, UT1, `hazard.mf.gov.pl`) kendiliğinden
+  izinlidir; başka bir liste sunucusu `FAMSECUR_SOURCE_EXTRA_HOSTS` ortam
+  değişkeniyle (virgülle ayrılmış alan adları) eklenir,
+- sunucunun adı bağlanmadan önce çözülür; adreslerden biri bile iç ağ,
+  loopback, link-local, multicast, ayrılmış ya da genel olmayan bir adresse
+  (IPv4 eşlemeli IPv6 dâhil) istek gönderilmez ve bağlantı denetlenen adrese
+  sabitlenir,
+- yönlendirmeler en fazla 5 kez izlenir ve her adımda aynı denetim yapılır.
+
+Kaynak kaydedilirken de aynı denetim yapılır; uygun olmayan adres Türkçe bir
+400 hatasıyla reddedilir (boş adres geçerlidir). Reddedilen indirmenin nedeni
+panelde gösterilir, çözülen iç adres gösterilmez.
+
 ### Demo hesapları (`seed_demo` sonrası)
 
 Bu hesaplar **yalnızca geliştirme ortamı içindir**; şifreleri herkese açıktır.
@@ -551,16 +627,35 @@ komut uyarı yazar.
 
 ### Üretim notları
 
-`DJANGO_DEBUG=0`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` ve
-`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın. Demo şifrelerini
+`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS` ve
+`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
+tanımsız bırakın ya da `0` yapın. `DEBUG` kapalıyken iki gizli anahtardan
+biri eksikse, depodaki geliştirme anahtarlarından birine eşitse, 50
+karakterden kısaysa ya da iki anahtar birbirine eşitse sunucu
+`ImproperlyConfigured` hatasıyla açılmaz. Her anahtarı ayrı ayrı şu komutla
+üretin:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(64))"
+```
+
+Demo şifrelerini
 kullanmayın: `seed_demo` ve `seed_families` üretimde `--force` olmadan
 çalışmaz. API belgesi (`/api/schema/`, `/api/docs/`, `/api/redoc/`) üretimde
 varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
 `FAMSECUR_API_DOCS=admin` verin. Bu modda belgeyi tarayıcıda açacak yönetici
 hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-noktaları)).
 
+nginx arkasında yayında ayrıca `DJANGO_NUM_PROXIES=1`, `DJANGO_SECURE_PROXY_SSL_HEADER=1` ve gerçek alan
+adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
+[SEO ve yayın](#seo-ve-yayın).
+
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
+| `DJANGO_DEBUG` | `0` | Yalnızca `1` geliştirme modunu açar (ayrıntılı hata sayfası, depodaki geliştirme anahtarları). Üretimde tanımsız bırakın ya da `0` yapın |
+| `DJANGO_SECRET_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Django'nun oturum, CSRF ve parola sıfırlama imzaları. En az 50 karakter, geliştirme anahtarına eşit olamaz |
+| `DJANGO_JWT_SIGNING_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Erişim ve yenileme anahtarlarının (JWT) imza anahtarı. Aynı kurallar; ayrıca `DJANGO_SECRET_KEY`'e eşit olamaz. Değiştirilirse bütün oturumlar kapanır, herkes yeniden giriş yapar |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Virgülle ayrılmış, sitenin yanıt vereceği alan adları, ör. `famsecur.com,www.famsecur.com` |
 | `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
 | `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com` |
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
@@ -568,13 +663,25 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
 | `FAMSECUR_API_DOCS` | (yok) | API belgesi kime açık: `public`, `admin` (yalnızca yönetici) veya `off`. Tanımsızken `DEBUG` açıksa herkese açık, kapalıysa kapalı |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
+| `FAMSECUR_MODEL_SHA256` | (yok, `ml/model/domain_risk.sha256` okunur) | Yapay zekâ model dosyasının beklenen SHA-256 özeti; tutmazsa model yüklenmez (bkz. [Modeli yeniden eğitmek](#modeli-yeniden-eğitmek)) |
+| `FAMSECUR_SOURCE_EXTRA_HOSTS` | (boş) | Tehdit kaynaklarının indirilebileceği ek sunucular, virgülle ayrılmış alan adları (ör. `liste.ornek.org`). Varsayılan kaynakların sunucuları zaten izinlidir (bkz. [kaynak adresi güvenliği](#tehdit-kaynaklarını-otomatik-güncellemek-internet-gerekir)) |
+| `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
+
+Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
+kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama
+bağlantı denetlenen adrese sabitlenemez. Vekilin iç ağa erişimini kendi
+ayarlarında kısıtlayın.
 
 `DEBUG` kapalıyken ayrıca `SECURE_HSTS_INCLUDE_SUBDOMAINS`,
 `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_CONTENT_TYPE_NOSNIFF`
 açılır ve oturum çerezi `Secure` olur. Ayarları denetlemek için:
 
 ```bash
-DJANGO_DEBUG=0 DJANGO_SECRET_KEY=uzun-rastgele-bir-anahtar python manage.py check --deploy
+DJANGO_DEBUG=0 \
+DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+DJANGO_JWT_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+DJANGO_ALLOWED_HOSTS=famsecur.com \
+python manage.py check --deploy
 ```
 
 **Zamanlanmış görevler.** Gunicorn birden fazla worker ile çalıştığında
@@ -646,17 +753,65 @@ botlar ve WhatsApp/LinkedIn/X önizlemeleri de sayfanın gerçek metnini, başl�
 | `spa.html` | `/panel` ve `/yonetim` altındaki her adres için içeriksiz uygulama kabuğu (`noindex`) |
 | `404.html` | Bilinmeyen adresler, HTTP 404 koduyla |
 | `robots.txt`, `sitemap.xml` | Arama motorları |
+| `csp-script-hash.txt` | Satır içi JSON-LD betiğinin `'sha256-...'` hash'i; nginx'teki Content-Security-Policy'ye yazılır (aşağıda) |
 
 `npm run preview` bu yönlendirmeyi yerelde taklit eder. Yayında web sunucusu da aynı kuralları uygulamalıdır.
-Örnek nginx ayarı:
+HTTPS, güvenlik başlıkları ve Content-Security-Policy dâhil eksiksiz örnek:
+[`deploy/nginx.conf.example`](deploy/nginx.conf.example). Özeti:
 
 ```nginx
 root /var/www/famsecur/dist;
-location /api/ { proxy_pass http://127.0.0.1:8000; }
+location /api/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;   # istemcinin gönderdiğini ezer
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+# /django-admin/ aynı proxy ayarlarıyla; /static/ → collectstatic çıktısı
 location ~ ^/(panel|yonetim)(/|$) { try_files /spa.html =404; }
 location / { try_files $uri $uri/index.html =404; }
 error_page 404 /404.html;
 ```
+
+Bu düzende Django için şu ortam değişkenleri **gereklidir** (bkz. [Üretim notları](#üretim-notları)):
+
+- `DJANGO_NUM_PROXIES=1`: hız sınırı istemcinin adresini nginx'in yazdığı `X-Forwarded-For`'dan okur.
+  nginx'in önünde ayrıca bir CDN ya da yük dengeleyici varsa nginx'te `set_real_ip_from` ve
+  `real_ip_header` ile `$remote_addr`'ı gerçek istemci adresine çevirin; yoksa bütün ziyaretçiler tek
+  adres sayılır.
+- `DJANGO_SECURE_PROXY_SSL_HEADER=1`: isteğin HTTPS olduğu `X-Forwarded-Proto`'dan anlaşılır (aksi hâlde
+  `SECURE_SSL_REDIRECT` sonsuz yönlendirme döngüsüne girer).
+- `DJANGO_ALLOWED_HOSTS=<gerçek alan adı>` (ör. `famsecur.com,www.famsecur.com`): nginx `Host` başlığını
+  olduğu gibi iletir; Django yalnızca bu adlara yanıt verir. Örnekteki `default_server` blokları tanımsız
+  adlarla gelen istekleri Django'ya ulaşmadan keser.
+
+**Güvenlik başlıkları.** Statik sayfalarda (herkese açık sayfalar, `/panel`, `/yonetim`, 404)
+`Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` (kamera,
+mikrofon, konum kapalı), `X-Frame-Options` ve `Content-Security-Policy` nginx'ten gelir. `/api/` ve
+`/django-admin/` yanıtlarında bu başlıkları Django kendisi gönderir; nginx orada yalnızca
+`Permissions-Policy` ekler. Böylece başlıklar iki kez gitmez ve uygulamanın CSP'si yönetim paneliyle
+Swagger sayfasını bozmaz. nginx `add_header`'ları yalnızca kendi `add_header`'ı olmayan konumlara
+devrettiği için statik konumlara yeni bir `add_header` eklerseniz bütün başlık bloğunu oraya kopyalayın.
+
+**Content-Security-Policy ve JSON-LD hash'i.** Politika satır içi betik ve stile izin vermez
+(`'unsafe-inline'` yok). Sayfadaki tek satır içi betik, build'de eklenen JSON-LD'dir; onun hash'i
+`script-src`'ye yazılır. Hash fiyatlar (`PLANS`) ya da `VITE_SITE_URL` değişince değişir:
+
+1. `npm run build` hash'i `frontend/dist/csp-script-hash.txt` dosyasına yazar ve her HTML sayfasındaki
+   satır içi betiğin bu hash'le eşleştiğini doğrular (`scripts/check-csp-hash.mjs`; eşleşmezse build durur).
+   Prerender edilen bütün sayfalar aynı JSON-LD'yi kullandığı için tek hash yeterlidir.
+2. Dosyanın içeriğini (tırnaklarıyla, ör. `'sha256-AbC...='`) nginx ayarındaki
+   `set $famsecur_csp_script_hash "...";` satırına yazın ya da dağıtım betiğinde üretip `include` edin
+   (komut örnek dosyada).
+3. `sudo nginx -t && sudo systemctl reload nginx`.
+
+JSON-LD bir veri bloğu olduğu için tarayıcılar onu çalıştırmaz ve HTML standardına göre CSP denetimine de
+sokmaz; hash'in eskimesi siteyi bozmaz ama politikanın güncel kalması için her fiyat değişikliğinde
+yenileyin. Stiller `/assets/*.css` dosyasındadır; prerender edilen HTML'de `style="..."` ya da `<style>`
+yoktur, paneldeki çubuk genişlikleri JavaScript ile (`element.style`) verildiği için CSP'ye takılmaz.
+Fontlar build'de CSS'e `data:` olarak gömülmez, ayrı dosya olarak çıkar (`vite.config.js`,
+`assetsInlineLimit`); bu sayede `font-src 'self'` yeterlidir.
+API ayrı bir alan adındaysa (`VITE_API_URL`) o adresi `$famsecur_api_origin` ile `connect-src`'ye ekleyin.
 
 Yayından sonra Google Search Console'da alan adı mülkünü doğrulayın, `https://<alan-adı>/sitemap.xml`
 adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
@@ -676,7 +831,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       98 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
+  tests/       135 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
@@ -688,4 +843,8 @@ frontend/
   src/seo.js            sayfa başlıkları/açıklamaları, sitemap, robots ve JSON-LD üretimi
   src/entry-server.jsx  build sırasında statik HTML üretimi için sunucu tarafı giriş
   scripts/prerender.mjs herkese açık sayfaları dist'e HTML olarak yazar
+  scripts/check-csp-hash.mjs  satır içi JSON-LD'nin dist/csp-script-hash.txt ile eşleştiğini doğrular
+deploy/
+  nginx.conf.example    HTTPS, ters vekil başlıkları, güvenlik başlıkları ve CSP içeren nginx örneği
+.github/CODEOWNERS      backend/ml/model/ (yapay zekâ modeli ve özeti) değişiklikleri için depo sahibinin onayı
 ```

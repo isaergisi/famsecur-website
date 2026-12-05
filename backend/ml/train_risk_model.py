@@ -21,7 +21,8 @@ Adımlar:
     5. %80 eğitim / %20 test (hold-out) ayrımı.
     6. Özellik çıkarma: karakter 2-5 gram → hashing → TF-IDF.
     7. Sınıflandırıcı: Lojistik Regresyon.
-    8. Test kümesinde doğruluk ölçülür, model joblib ile kaydedilir.
+    8. Test kümesinde doğruluk ölçülür, model joblib ile kaydedilir ve SHA-256
+       özeti domain_risk.sha256 dosyasına yazılır (site modeli bu özetle doğrular).
        ``--compare eski.joblib`` verilirse eski model aynı kümede ölçülür.
        ``--evaluate-only`` modeli yeniden eğitmeden, kayıtlı modeli aynı test
        kümesinde sitedeki uyarı eşiğinde (%60) ölçer ve metrics.json'a ekler.
@@ -32,6 +33,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import io
 import json
 import random
@@ -61,6 +63,8 @@ ML_DIR = Path(__file__).resolve().parent
 DATA_DIR = ML_DIR / "data"  # git'e eklenmez (büyük ham veriler)
 MODEL_DIR = ML_DIR / "model"
 MODEL_PATH = MODEL_DIR / "domain_risk.joblib"
+# Sitenin modeli yüklemeden önce karşılaştırdığı SHA-256 özeti (bkz. shield/ml_risk.py).
+MODEL_SHA256_PATH = MODEL_DIR / "domain_risk.sha256"
 METRICS_PATH = MODEL_DIR / "metrics.json"
 
 GAMBLING_FEED = ML_DIR.parent / "shield" / "feeds" / "poland_official_gambling_domains_20260723.txt"
@@ -363,8 +367,11 @@ def main(argv: list[str] | None = None) -> int:
 
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, MODEL_PATH, compress=("xz", 9))
+    digest = hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest()
+    MODEL_SHA256_PATH.write_text(digest + "\n", encoding="ascii")
     METRICS_PATH.write_text(json.dumps(metrics, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Model kaydedildi: {MODEL_PATH} ({MODEL_PATH.stat().st_size / 1e6:.1f} MB)")
+    print(f"SHA-256 özeti yazıldı: {MODEL_SHA256_PATH} ({digest})")
     return 0
 
 
