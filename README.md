@@ -870,6 +870,50 @@ API ayrı bir alan adındaysa (`VITE_API_URL`) o adresi `$famsecur_api_origin` i
 Yayından sonra Google Search Console'da alan adı mülkünü doğrulayın, `https://<alan-adı>/sitemap.xml`
 adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
 
+## CI ve güvenlik taramaları
+
+Her `main` push'unda, her pull request'te ve elle (**Actions → CI → Run workflow**)
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) çalışır. Aynı dalda yeni bir
+commit gelince eski çalışma iptal edilir. İş akışının belirteci yalnızca okuma
+yetkisiyle çalışır; SARIF yükleyen iki iş ayrıca `security-events: write` alır.
+Üçüncü taraf action'lar tam commit SHA'sına sabitlenmiştir.
+
+| İş | Ne denetler | Ne zaman kırmızı olur |
+| --- | --- | --- |
+| `backend-test` (Python 3.11, 3.13) | `python manage.py test tests` (Redis servisiyle; Redis entegrasyon testi burada koşar), eksik migration (`makemigrations --check --dry-run`), üretim ayarları (`check --deploy --fail-level WARNING`, anahtarlar iş içinde rastgele üretilir) | Test hatası, eksik migration ya da herhangi bir deploy uyarısı |
+| `backend-audit` | `pip-audit -r backend/requirements.txt`: Python bağımlılıklarında bilinen açıklar | Herhangi bir bulgu |
+| `frontend` (Node 20, 22) | `npm ci`, `npm run build` (prerender dâhil), CSP hash kontrolü, `npm audit --audit-level=high` | Build/CSP hatası ya da high/critical açık |
+| `secrets` | gitleaks 8.30.1 ile **tüm git geçmişinde** gizli bilgi (ikili dosya checksum'la doğrulanır) | Allowlist dışında bir bulgu |
+| `trivy` | Dosya sisteminde bağımlılık açığı, gizli bilgi ve yanlış yapılandırma (HIGH/CRITICAL, düzeltmesi olanlar); SARIF Security sekmesine yüklenir | HIGH/CRITICAL bulgu |
+| `semgrep` | `p/django`, `p/python`, `p/react`, `p/javascript`, `p/secrets` kural setleriyle statik analiz (hesapsız, ölçüm kapalı); SARIF Security sekmesine yüklenir | Herhangi bir bulgu (`--error`) |
+
+Bağımlılıklar [`.github/dependabot.yml`](.github/dependabot.yml) ile haftalık
+güncellenir (pip, npm, GitHub Actions; minor/patch güncellemeleri ekosistem
+başına tek PR). Açık bildirimi: [`SECURITY.md`](SECURITY.md).
+
+**Bir bulgu çıkınca.** Önce gerçek mi diye bakın; işin logunda kural kimliği,
+dosya ve satır yazar, trivy ve semgrep bulguları **Security → Code scanning**
+altında da görünür.
+
+1. **Gerçek açıksa** düzeltin: bağımlılıksa sürümü yükseltin (`npm install paket@sürüm`,
+   `requirements.txt`'te alt sınır), koddaysa kodu düzeltip test ekleyin. Gizli
+   bilgi sızdıysa önce anahtarı iptal edip yenisini üretin; geçmişten silmek
+   tek başına yetmez.
+2. **Yanlış pozitifse** yalnızca o bulguyu, gerekçesiyle bastırın (aşağıdaki
+   tablo). Bir aracı kapatmak, işe `continue-on-error` eklemek ya da bir kuralı
+   tümden devre dışı bırakmak yasaktır.
+3. **Düzeltmesi henüz yoksa ve risk kabul ediliyorsa** (ör. kullanılmayan bir
+   kod yolundaki bağımlılık açığı) son geçerlilik tarihiyle bastırın; tarih
+   geçince iş yeniden kırmızı olur ve karar tekrar gözden geçirilir.
+
+| Araç | Nerede bastırılır | Biçim |
+| --- | --- | --- |
+| gitleaks | [`.gitleaks.toml`](.gitleaks.toml) | `[[allowlists]]`: `targetRules`, dosya yolu **ve** değerin kendisi (ikisi birden) ile, yanında neden güvenli olduğu. Varsayılan kurallar `useDefault = true` ile açık kalır |
+| semgrep | İlgili satırın sonunda | `# nosemgrep: <kural-id>` (JS'te `// nosemgrep: <kural-id>`) ve gerekçe yorumu. [`.semgrepignore`](.semgrepignore) yalnızca veri/çıktı klasörleri içindir |
+| trivy | `.trivyignore` (bugün gerek yok, dosya yok) | Her satırda bulgu kimliği, `exp:YYYY-AA-GG` ve bir üstteki yorum satırında gerekçe |
+| pip-audit | Bastırılmaz | Sürümü yükseltin; düzeltme yoksa `pip-audit --ignore-vuln <ID>` iş akışına gerekçesiyle eklenir |
+| npm audit | Bastırılmaz | Sürümü yükseltin (`npm audit fix`, gerekirse `overrides`) |
+
 ## Proje yapısı
 
 ```
@@ -902,4 +946,9 @@ deploy/
   nginx.conf.example    HTTPS, ters vekil başlıkları, güvenlik başlıkları ve CSP içeren nginx örneği
   redis.md              hız sınırı için Redis kurulumu: yalnızca 127.0.0.1, şifre/ACL, env dosyası izinleri
 .github/CODEOWNERS      backend/ml/model/ (yapay zekâ modeli ve özeti) değişiklikleri için depo sahibinin onayı
+.github/workflows/ci.yml  testler, build ve güvenlik taramaları (bkz. CI ve güvenlik taramaları)
+.github/dependabot.yml  haftalık bağımlılık güncellemeleri
+.gitleaks.toml          gitleaks ayarı ve depoda bilerek duran değerlerin dar istisnaları
+.semgrepignore          semgrep'in taramadığı veri/çıktı klasörleri
+SECURITY.md             güvenlik açığı bildirme
 ```
