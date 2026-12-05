@@ -234,6 +234,41 @@ Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağın�
 Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
 hatasıyla açılmaz.
 
+**Sayaçlar nerede tutulur?** DRF sayaçları Django önbelleğinde tutar. Bellek
+içi önbellek (LocMemCache) her gunicorn worker'ında ayrıdır ve yeniden
+başlatmada sıfırlanır: 4 worker'da gerçek sınır 4 katıdır. Bu yüzden
+`REDIS_URL` verildiğinde önbellek bütün worker'ların paylaştığı Redis olur
+(Django'nun yerleşik `RedisCache`'i, anahtar öneki `famsecur`, bağlantı zaman
+aşımı 1 sn, okuma zaman aşımı 2 sn).
+
+| Durum | Önbellek |
+| --- | --- |
+| `REDIS_URL` verilmiş | Redis (`redis://`, `rediss://` ya da `unix://`; başka biçimde sunucu açılmaz) |
+| `DEBUG` açık, `REDIS_URL` yok | LocMemCache (geliştirme) |
+| `python manage.py test` | Her zaman LocMemCache: testler `cache.clear()` çağırır, Redis'te bu `FLUSHDB` demektir |
+| `DEBUG` kapalı, `REDIS_URL` yok | Sunucu `ImproperlyConfigured` hatasıyla açılmaz |
+| `DEBUG` kapalı, `FAMSECUR_ALLOW_LOCAL_CACHE=1` | LocMemCache; yalnızca tek süreçli kurulum (ör. tek worker'lı gunicorn) için bilinçli kaçış yolu |
+
+**Redis erişilemezse.** Bilinçli karar olarak istek reddedilmez: hız sınırı
+sınıfı (`config.throttling.FailOpenScopedRateThrottle`, tüm uç noktalarda ve
+iletişim formunda) önbellek hatasında isteği sınırlamadan geçirir ve
+`config.throttling` logger'ına ERROR seviyesinde, hata türüyle birlikte
+`Hız sınırı önbelleğine erişilemedi (ConnectionError: ...)` satırını yazar.
+Böylece Redis düşünce bütün site 500 vermez; her istek en fazla zaman aşımı
+kadar (birkaç saniye) bekler.
+
+**Kalan risk:** Redis düşük olduğu sürece hiçbir hız sınırı çalışmaz; giriş ve
+kayıt uç noktalarına parola denemesi (brute-force), iletişim formuna ve canlı
+demoya yoğun istek sınırlanmaz. İzleme önerisi:
+
+- Loglarda `Hız sınırı önbelleğine erişilemedi` satırı için uyarı kurun (ör.
+  journald/Loki/CloudWatch'ta bu metne ya da `config.throttling` + `ERROR`
+  filtresine alarm); tek satır bile Redis'in düştüğünü gösterir.
+- Redis'in kendisini ayrıca izleyin: `redis-cli -a ... ping` ile sağlık
+  denetimi, systemd'de `Restart=always`, bellek kullanımı (`INFO memory`).
+- Uzun bir kesintide nginx'teki `limit_req` gibi vekil düzeyindeki bir sınır
+  ikinci savunma hattıdır.
+
 ### Uç noktalar
 
 "Giriş" yazan uç noktalar oturum açmış her hesap için çalışır ve yalnızca o hesabın ailesine ait veriyi
@@ -503,6 +538,15 @@ Arayüzü her zaman `http://localhost:5173` üzerinden açın. API yayında baş
 adresteyse `frontend/.env` dosyasında `VITE_API_URL` tanımlayın (arayüzle aynı
 sitede olmalı, bkz. [Oturum yönetimi](#oturum-yönetimi)).
 
+Hız sınırı sayaçları geliştirmede bellek içi önbellekte (LocMemCache) tutulur;
+Redis kurmanız gerekmez. Üretimdeki gibi Redis ile denemek isterseniz
+`REDIS_URL` verin (ör. `export REDIS_URL=redis://127.0.0.1:6379/0`, PowerShell'de
+`$env:REDIS_URL = "redis://127.0.0.1:6379/0"`); gerekli `redis` paketi
+`requirements.txt` ile kurulur. Testler `REDIS_URL` verilse de bellek içi
+önbelleği kullanır; yalnızca Redis entegrasyon testi (`tests.test_cache`) bu
+durumda gerçek Redis'e bağlanır, `REDIS_URL` yoksa atlanır. Log seviyesi
+`DJANGO_LOG_LEVEL` ile değişir (varsayılan `INFO`).
+
 Veritabanı varsayılan olarak `backend/db.sqlite3` dosyasıdır. PostgreSQL
 kullanmak için `DATABASE_URL` ortam değişkenini verin:
 
@@ -627,8 +671,8 @@ komut uyarı yazar.
 
 ### Üretim notları
 
-`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS` ve
-`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
+`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS`,
+`REDIS_URL` ve `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
 tanımsız bırakın ya da `0` yapın. `DEBUG` kapalıyken iki gizli anahtardan
 biri eksikse, depodaki geliştirme anahtarlarından birine eşitse, 50
 karakterden kısaysa ya da iki anahtar birbirine eşitse sunucu
@@ -645,6 +689,12 @@ kullanmayın: `seed_demo` ve `seed_families` üretimde `--force` olmadan
 varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
 `FAMSECUR_API_DOCS=admin` verin. Bu modda belgeyi tarayıcıda açacak yönetici
 hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-noktaları)).
+
+`DEBUG` kapalıyken `REDIS_URL` de zorunludur; yoksa sunucu açılmaz (bkz.
+[Hız sınırları](#hız-sınırları)). Redis'i yalnızca `127.0.0.1`'de dinleyecek ve
+şifreyle korunacak biçimde kurun: [`deploy/redis.md`](deploy/redis.md). Sunucu
+gerçekten tek süreçle çalışıyorsa Redis yerine bilerek
+`FAMSECUR_ALLOW_LOCAL_CACHE=1` verebilirsiniz.
 
 nginx arkasında yayında ayrıca `DJANGO_NUM_PROXIES=1`, `DJANGO_SECURE_PROXY_SSL_HEADER=1` ve gerçek alan
 adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
@@ -666,6 +716,9 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_MODEL_SHA256` | (yok, `ml/model/domain_risk.sha256` okunur) | Yapay zekâ model dosyasının beklenen SHA-256 özeti; tutmazsa model yüklenmez (bkz. [Modeli yeniden eğitmek](#modeli-yeniden-eğitmek)) |
 | `FAMSECUR_SOURCE_EXTRA_HOSTS` | (boş) | Tehdit kaynaklarının indirilebileceği ek sunucular, virgülle ayrılmış alan adları (ör. `liste.ornek.org`). Varsayılan kaynakların sunucuları zaten izinlidir (bkz. [kaynak adresi güvenliği](#tehdit-kaynaklarını-otomatik-güncellemek-internet-gerekir)) |
 | `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
+| `REDIS_URL` | (yok; `DEBUG` kapalıyken zorunlu) | Hız sınırı sayaçlarının bütün worker'larda ortak tutulduğu Redis, ör. `redis://:sifre@127.0.0.1:6379/0` (TLS: `rediss://`, soket: `unix:///run/redis/redis.sock?db=0`). Şifre içerdiği için env dosyasının izni `600` olmalı (bkz. [`deploy/redis.md`](deploy/redis.md)) |
+| `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
+| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield` ve `django.security` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 
 Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
 kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama
@@ -681,6 +734,7 @@ DJANGO_DEBUG=0 \
 DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
 DJANGO_JWT_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
 DJANGO_ALLOWED_HOSTS=famsecur.com \
+REDIS_URL=redis://127.0.0.1:6379/0 \
 python manage.py check --deploy
 ```
 
@@ -820,7 +874,7 @@ adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
 
 ```
 backend/
-  config/      ayarlar, URL'ler, ortak hata biçimi, API şeması
+  config/      ayarlar, URL'ler, ortak hata biçimi, API şeması, Redis hatasına dayanıklı hız sınırı (throttling.py)
   accounts/    kullanıcı modeli, kayıt/giriş/çıkış, rol izinleri, kullanıcı yönetimi
   shield/      aile, politika, cihaz, beyaz/engel listesi, olay, tehdit kaynağı, onay, günlük özet, karar motoru
     default_sources.py   varsayılan yetişkin içerik ve kumar listeleri
@@ -831,7 +885,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       135 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
+  tests/       152 test: test_api, test_security, test_packages, test_production, test_cache, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
@@ -846,5 +900,6 @@ frontend/
   scripts/check-csp-hash.mjs  satır içi JSON-LD'nin dist/csp-script-hash.txt ile eşleştiğini doğrular
 deploy/
   nginx.conf.example    HTTPS, ters vekil başlıkları, güvenlik başlıkları ve CSP içeren nginx örneği
+  redis.md              hız sınırı için Redis kurulumu: yalnızca 127.0.0.1, şifre/ACL, env dosyası izinleri
 .github/CODEOWNERS      backend/ml/model/ (yapay zekâ modeli ve özeti) değişiklikleri için depo sahibinin onayı
 ```

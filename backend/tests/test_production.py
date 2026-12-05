@@ -27,7 +27,7 @@ from rest_framework_simplejwt.state import token_backend
 from accounts.models import User
 from content.models import ContactRequest
 
-from .test_security import BACKEND_DIR, run_manage
+from .test_security import BACKEND_DIR, TEST_REDIS_URL, run_manage
 
 DOC_URLS = ("/api/schema/", "/api/docs/", "/api/redoc/")
 DEMO_PASSWORDS = ("Ebeveyn.12345", "Admin.12345")
@@ -35,6 +35,7 @@ PROD_ENV = {
     "DJANGO_DEBUG": "0",
     "DJANGO_SECRET_KEY": "test-icin-sahte-ama-yeterince-uzun-bir-anahtar-0123456789",
     "DJANGO_JWT_SIGNING_KEY": "test-icin-ayri-ve-yeterince-uzun-bir-jwt-imza-anahtari-9876543210",
+    "REDIS_URL": TEST_REDIS_URL,
 }
 PRINT_DOCS_MODE = "from django.conf import settings; print(settings.FAMSECUR_API_DOCS)"
 
@@ -194,7 +195,8 @@ class SeedCommandTests(APITestCase):
 
 
 # "manage.py test" alt süreçlere DJANGO_DEBUG=1 geçirir; ayar doğrulaması bu değişkenler olmadan denenir.
-KEY_ENV = ("DJANGO_DEBUG", "DJANGO_SECRET_KEY", "DJANGO_JWT_SIGNING_KEY", "DATABASE_URL")
+KEY_ENV = ("DJANGO_DEBUG", "DJANGO_SECRET_KEY", "DJANGO_JWT_SIGNING_KEY", "DATABASE_URL", "REDIS_URL",
+           "FAMSECUR_ALLOW_LOCAL_CACHE")
 GOOD_SECRET = PROD_ENV["DJANGO_SECRET_KEY"]
 GOOD_JWT = PROD_ENV["DJANGO_JWT_SIGNING_KEY"]
 
@@ -227,7 +229,8 @@ class SecretKeySettingsTests(SimpleTestCase):
         self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde")
         self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde", DJANGO_DEBUG="true")
         self.assertEqual(
-            self.assert_starts("print(s.DEBUG)", DJANGO_SECRET_KEY=GOOD_SECRET, DJANGO_JWT_SIGNING_KEY=GOOD_JWT),
+            self.assert_starts("print(s.DEBUG)", DJANGO_SECRET_KEY=GOOD_SECRET, DJANGO_JWT_SIGNING_KEY=GOOD_JWT,
+                               REDIS_URL=TEST_REDIS_URL),
             "False",
         )
 
@@ -260,7 +263,8 @@ class SecretKeySettingsTests(SimpleTestCase):
 
     def test_valid_production_keys_are_used(self):
         code = "print(s.DEBUG, s.SECRET_KEY == 's' * 50, s.SIMPLE_JWT['SIGNING_KEY'] == 'j' * 50)"
-        result = self.assert_starts(code, DJANGO_DEBUG="0", DJANGO_SECRET_KEY="s" * 50, DJANGO_JWT_SIGNING_KEY="j" * 50)
+        result = self.assert_starts(code, DJANGO_DEBUG="0", DJANGO_SECRET_KEY="s" * 50, DJANGO_JWT_SIGNING_KEY="j" * 50,
+                                    REDIS_URL=TEST_REDIS_URL)
         self.assertEqual(result, "False True True")
 
     def test_only_manage_py_test_turns_debug_on_by_default(self):

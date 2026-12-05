@@ -5,6 +5,7 @@ varsayılanlar yalnızca DEBUG açıkken kullanılır.
 """
 
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -126,6 +127,78 @@ else:
         }
     }
 
+# Önbellek: DRF hız sınırı sayaçları burada tutulur. Bellek içi önbellek (LocMemCache) her gunicorn
+# worker'ında ayrıdır ve yeniden başlatmada sıfırlanır; 4 worker'da gerçek sınır 4 katına çıkar. Bu yüzden
+# üretimde bütün worker'ların paylaştığı Redis gerekir: REDIS_URL, ör. redis://127.0.0.1:6379/0
+# (TLS için rediss://, Unix soketi için unix:///run/redis/redis.sock?db=0).
+#   REDIS_URL verilmişse      → Redis (testler hariç)
+#   testlerde, DEBUG açıkken  → LocMemCache
+#   DEBUG kapalı, REDIS_URL yok → sunucu açılmaz; tek süreçli kurulumda FAMSECUR_ALLOW_LOCAL_CACHE=1
+# Testler REDIS_URL verilmiş olsa da LocMemCache kullanır: testler cache.clear() çağırır, bu Redis'te
+# FLUSHDB demektir ve paylaşılan bir Redis'teki üretim sayaçlarını silerdi.
+# Redis çalışırken erişilemez olursa istekler 500 vermez, hız sınırı geçici olarak devre dışı kalır
+# (config/throttling.py).
+TESTING = sys.argv[1:2] == ["test"]
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+REDIS_URL_SCHEMES = ("redis://", "rediss://", "unix://")
+# Redis yanıt vermezse istek bu sürelerden fazla beklemez (saniye).
+REDIS_CONNECT_TIMEOUT = 1
+REDIS_SOCKET_TIMEOUT = 2
+LOCAL_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+if TESTING:
+    CACHES = LOCAL_CACHE
+elif REDIS_URL:
+    if not REDIS_URL.startswith(REDIS_URL_SCHEMES):
+        raise ImproperlyConfigured(
+            "REDIS_URL ortam değişkeni redis://, rediss:// veya unix:// ile başlamalıdır, "
+            "ör. redis://127.0.0.1:6379/0."
+        )
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "famsecur",
+            "OPTIONS": {
+                "socket_connect_timeout": REDIS_CONNECT_TIMEOUT,
+                "socket_timeout": REDIS_SOCKET_TIMEOUT,
+            },
+        }
+    }
+elif DEBUG or os.environ.get("FAMSECUR_ALLOW_LOCAL_CACHE") == "1":
+    CACHES = LOCAL_CACHE
+else:
+    raise ImproperlyConfigured(
+        "REDIS_URL ortam değişkeni üretimde (DJANGO_DEBUG=0) zorunludur, ör. redis://127.0.0.1:6379/0. "
+        "Bellek içi önbellekte hız sınırı sayaçları her worker'da ayrı tutulur ve yeniden başlatmada "
+        "sıfırlanır. Sunucu tek süreçle çalışıyorsa (ör. tek worker'lı gunicorn) bilerek "
+        "FAMSECUR_ALLOW_LOCAL_CACHE=1 verin (bkz. README, \"Üretim notları\")."
+    )
+
+# Loglar standart hataya (stderr) yazılır; gunicorn/systemd bunları journal'a ya da log dosyasına taşır.
+# "config" hız sınırının Redis hatalarını (config.throttling), "shield" zamanlayıcıyı ve yapay zekâ modelini,
+# "django.security" ALLOWED_HOSTS, CSRF gibi güvenlik olaylarını kapsar. Seviye DJANGO_LOG_LEVEL ile.
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+DJANGO_LOG_LEVEL = os.environ.get("DJANGO_LOG_LEVEL", "").strip().upper() or "INFO"
+if DJANGO_LOG_LEVEL not in LOG_LEVELS:
+    raise ImproperlyConfigured(
+        f"DJANGO_LOG_LEVEL ortam değişkeni geçersiz: {os.environ.get('DJANGO_LOG_LEVEL')!r}. "
+        f"Geçerli değerler: {', '.join(LOG_LEVELS)} (ya da tanımsız bırakın, varsayılan INFO)."
+    )
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "standard"},
+    },
+    "loggers": {
+        name: {"handlers": ["console"], "level": DJANGO_LOG_LEVEL, "propagate": False}
+        for name in ("config", "shield", "django.security")
+    },
+}
+
 AUTH_USER_MODEL = "accounts.User"
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -172,7 +245,9 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    # Redis hatasında istek 500 yerine sınırlanmadan geçer ve ERROR logu yazılır; Redis düşükken hız
+    # sınırı (parola denemesi koruması dâhil) çalışmaz. Gerekçe ve izleme: config/throttling.py, README.
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.FailOpenScopedRateThrottle"],
     "NUM_PROXIES": _num_proxies,
     "DEFAULT_THROTTLE_RATES": {
         "public_analyze": "30/minute",

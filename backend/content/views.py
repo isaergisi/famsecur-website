@@ -1,9 +1,9 @@
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import permissions, viewsets
-from rest_framework.throttling import ScopedRateThrottle
 
 from accounts.permissions import IsAdminOrReadOnly, IsAdminRole
 from config.schema import AUTH_ERRORS, E400, E404, E429
+from config.throttling import FailOpenScopedRateThrottle
 
 from .models import FAQ, ContactRequest
 from .serializers import ContactRequestSerializer, FAQSerializer, PublicContactRequestSerializer
@@ -54,7 +54,7 @@ class ContactRequestViewSet(viewsets.ModelViewSet):
     def get_throttles(self):
         if self.action == "create":
             self.throttle_scope = "contact"
-            return [ScopedRateThrottle()]
+            return [FailOpenScopedRateThrottle()]
         return super().get_throttles()
 
     def get_serializer_class(self):
