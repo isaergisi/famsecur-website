@@ -243,13 +243,20 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 | `/api/auth/register/`, `/api/auth/login/` | `auth` | 20/dk |
 | `/api/auth/login/` (aynı e-postaya başarısız deneme) | hesap bazlı, `FAMSECUR_LOGIN_MAX_FAILURES` / `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | 10 / 15 dk |
 | `/api/auth/change-password/` | `password_change` (kullanıcı başına) | 5/saat |
+| `/api/check/` | `check` (kullanıcı başına, `FAMSECUR_CHECK_RATE`) | 60/dk |
 | `/api/analyze/` | `public_analyze` | 30/dk |
 | `/api/contact-requests/` (gönderme) | `contact` | 5/saat |
 | `/api/blocked-domains/` | `blocked_domains` | 60/dk |
 | `/api/admin/blocked-domains/` | `admin_blocked_domains` | 120/dk |
 | `/api/threat-sources/summary/` | `threat_summary` | 30/dk |
 
-Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
+Sınır aşılınca 429 ve Türkçe mesaj döner.
+
+**Aile başına kayıt sınırları.** Bir ailede en fazla 50 cihaz
+(`FAMSECUR_MAX_DEVICES`), 1.000 beyaz liste (`FAMSECUR_MAX_WHITELIST`) ve 1.000
+engel listesi kaydı (`FAMSECUR_MAX_BLOCKLIST`) olabilir; fazlası 400 ve Türkçe
+mesaj döner. Kayıt ücretsiz olduğu için bu sınırlar ve `/api/check/` sınırı,
+tek bir hesabın veritabanını sınırsız büyütmesini engeller. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
 **Hesap bazlı giriş sınırı.** IP sınırı dağıtık bir saldırganı (botnet, vekil
@@ -795,6 +802,10 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
 | `FAMSECUR_LOGIN_MAX_FAILURES` | `10` | Hesap bazlı giriş sınırı: pencere içinde aynı e-postaya izin verilen başarısız deneme sayısı (bkz. [Hız sınırları](#hız-sınırları)) |
 | `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Hesap bazlı giriş sınırının penceresi (dakika). İkisi de pozitif tam sayı olmalı, yoksa sunucu açılmaz |
+| `FAMSECUR_CHECK_RATE` | `60/minute` | `/api/check/` için kullanıcı başına hız sınırı (DRF biçimi: `<sayı>/<second\|minute\|hour\|day>`; geçersizse sunucu açılmaz) |
+| `FAMSECUR_MAX_DEVICES` | `50` | Aile başına en fazla cihaz |
+| `FAMSECUR_MAX_WHITELIST` | `1000` | Aile başına en fazla beyaz liste kaydı |
+| `FAMSECUR_MAX_BLOCKLIST` | `1000` | Aile başına en fazla engel listesi kaydı |
 | `FAMSECUR_SESSION_MAX_DAYS` | `30` | Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir (bkz. [Oturum yönetimi](#oturum-yönetimi)) |
 | `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield`, `django.security` ve `famsecur.audit` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 

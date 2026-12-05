@@ -383,3 +383,55 @@ class ConcurrentRefreshTests(TransactionTestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(sorted(codes), [200] + [401] * 9)
+
+
+class ResourceLimitTests(BaseAPITest):
+    """FS-006: /api/check/ hız sınırlı olmalı; aile başına cihaz, beyaz liste ve engel listesi kaydı sınırlı olmalı."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.login_as()
+        from shield.models import Family
+
+        self.family = Family.objects.get(owner__email="veli@example.com")
+
+    def test_check_is_throttled_per_user(self):
+        from shield.models import BlockEvent
+
+        codes = [self.client.post("/api/check/", {"domain": f"bet{i}x.com"}, format="json").status_code
+                 for i in range(61)]
+        self.assertNotIn(status.HTTP_429_TOO_MANY_REQUESTS, codes[:60])
+        self.assertEqual(codes[60], status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertLessEqual(BlockEvent.objects.filter(family=self.family).count(), 60)
+
+    def test_check_rate_comes_from_environment(self):
+        from django.conf import settings
+
+        self.assertEqual(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["check"], "60/minute")
+        result = run_manage("shell", "-c", "from django.conf import settings; "
+                            "print(settings.REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']['check'])",
+                            DJANGO_DEBUG="1", FAMSECUR_CHECK_RATE="120/minute")
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "120/minute", result.stderr)
+        result = run_manage("check", DJANGO_DEBUG="1", FAMSECUR_CHECK_RATE="çok")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAMSECUR_CHECK_RATE", result.stderr)
+
+    def test_device_limit(self):
+        from shield.models import Device
+
+        Device.objects.bulk_create([Device(family=self.family, name=f"Cihaz {i}") for i in range(50)])
+        response = self.client.post("/api/devices/", {"name": "Fazla"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("en fazla 50 cihaz", response.data["detail"])
+        self.assertEqual(Device.objects.filter(family=self.family).count(), 50)
+
+    @override_settings(FAMSECUR_MAX_WHITELIST=3, FAMSECUR_MAX_BLOCKLIST=2)
+    def test_whitelist_and_blocklist_limits(self):
+        for path, limit in (("/api/whitelist/", 3), ("/api/blocklist/", 2)):
+            with self.subTest(path=path):
+                codes = [self.client.post(path, {"domain": f"{path[5:10]}{i}.com"}, format="json").status_code
+                         for i in range(limit + 1)]
+                self.assertEqual(codes, [201] * limit + [400])
+        response = self.client.post("/api/blocklist/", {"domain": "baska.com"}, format="json")
+        self.assertIn("en fazla 2 kayıt", response.data["detail"])

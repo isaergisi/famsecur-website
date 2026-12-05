@@ -5,6 +5,7 @@ varsayılanlar yalnızca DEBUG açıkken kullanılır.
 """
 
 import os
+import re
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -75,6 +76,16 @@ def env_positive_int(name, default):
     if value < 1:
         raise ImproperlyConfigured(f"{name} ortam değişkeni pozitif bir tam sayı olmalıdır (verilen: {raw!r}).")
     return value
+
+def env_rate(name, default):
+    """DRF hız sınırı biçiminde ortam değişkeni (ör. "60/minute"); geçersizse sunucu açılmaz."""
+    value = os.environ.get(name, "").strip() or default
+    if not re.fullmatch(r"[1-9][0-9]*/(s|sec|second|m|min|minute|h|hour|d|day)", value):
+        raise ImproperlyConfigured(
+            f"{name} ortam değişkeni geçersiz: {value!r}. Biçim: <sayı>/<second|minute|hour|day>, ör. {default}."
+        )
+    return value
+
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -281,8 +292,15 @@ REST_FRAMEWORK = {
         "blocked_domains": "60/minute",
         "admin_blocked_domains": "120/minute",
         "threat_summary": "30/minute",
+        # Ebeveynin /api/check/ uç noktası (kullanıcı başına). Her riskli istek kalıcı bir olay satırı yazar.
+        "check": env_rate("FAMSECUR_CHECK_RATE", "60/minute"),
     },
 }
+
+# Aile başına kayıt sınırları (FS-006). Aşılınca ekleme 400 ve Türkçe mesaj döner.
+FAMSECUR_MAX_DEVICES = env_positive_int("FAMSECUR_MAX_DEVICES", 50)
+FAMSECUR_MAX_WHITELIST = env_positive_int("FAMSECUR_MAX_WHITELIST", 1000)
+FAMSECUR_MAX_BLOCKLIST = env_positive_int("FAMSECUR_MAX_BLOCKLIST", 1000)
 
 # Hesap bazlı giriş sınırı (config.throttling.LoginFailureLimiter): aynı e-postaya bu kadar dakikada bu
 # kadar başarısız denemeden sonra, pencere kayana kadar giriş 429 döner. IP sınırından (auth) bağımsızdır.

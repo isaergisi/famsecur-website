@@ -1,11 +1,14 @@
 from datetime import timedelta
 
+from django.conf import settings
+from django.db import transaction
 from django.db.models import Count
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
 from rest_framework import generics, mixins, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -72,6 +75,9 @@ class FamilyScopedMixin:
     """Her kullanıcı yalnızca kendi ailesinin verilerini görür ve değiştirir."""
 
     related_name: str
+    # Aile başına kayıt sınırı (FS-006): ayarın adı ve sınır aşılınca dönen mesaj ({limit} yerine sayı gelir).
+    max_items_setting: str | None = None
+    max_items_message = ""
 
     @property
     def family(self) -> Family:
@@ -90,7 +96,17 @@ class FamilyScopedMixin:
         return context
 
     def perform_create(self, serializer):
-        serializer.save(family=self.family)
+        if self.max_items_setting is None:
+            serializer.save(family=self.family)
+            return
+        limit = getattr(settings, self.max_items_setting)
+        with transaction.atomic():
+            # Aile satırı kilitlenir; PostgreSQL'de aynı ailenin eşzamanlı eklemeleri sırayla sayılır. SQLite
+            # satır kilidini desteklemez; orada eşzamanlı isteklerle sınır 1-2 kayıt aşılabilir.
+            family = Family.objects.select_for_update().get(pk=self.family.pk)
+            if getattr(family, self.related_name).count() >= limit:
+                raise ValidationError(self.max_items_message.format(limit=limit))
+            serializer.save(family=family)
 
 
 @extend_schema_view(
@@ -135,6 +151,8 @@ class PolicyView(generics.RetrieveUpdateAPIView):
 class DeviceViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
     serializer_class = DeviceSerializer
     related_name = "devices"
+    max_items_setting = "FAMSECUR_MAX_DEVICES"
+    max_items_message = "Bir ailede en fazla {limit} cihaz olabilir."
 
 
 @extend_schema_view(
@@ -149,6 +167,8 @@ class DeviceViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
 class WhitelistViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
     serializer_class = WhitelistEntrySerializer
     related_name = "whitelist"
+    max_items_setting = "FAMSECUR_MAX_WHITELIST"
+    max_items_message = "Beyaz listede en fazla {limit} kayıt olabilir."
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -170,6 +190,8 @@ class BlockListViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
 
     serializer_class = BlockEntrySerializer
     related_name = "blocklist"
+    max_items_setting = "FAMSECUR_MAX_BLOCKLIST"
+    max_items_message = "Engel listesinde en fazla {limit} kayıt olabilir."
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -297,18 +319,23 @@ class BlockEventViewSet(
     description=(
         "Sıra: cihaz koruması → beyaz liste → tehdit kaynakları → resmî kumar havuzu → sinyal puanlaması. "
         "Engellenirse olay kaydedilir ve **201**, izin verilirse hiçbir şey kaydedilmez ve **200** döner. "
-        "Alan adı hiçbir listede yoksa `ai` alanında yapay zekâ risk tahmini de gelir (kararı değiştirmez)."
+        "Alan adı hiçbir listede yoksa `ai` alanında yapay zekâ risk tahmini de gelir (kararı değiştirmez). "
+        "Kullanıcı başına dakikada 60 istekle sınırlıdır (`FAMSECUR_CHECK_RATE`)."
     ),
     request=CheckDomainSerializer,
     responses={
         200: OpenApiResponse_CHECK,
         201: OpenApiResponse_CHECK,
         400: E400,
+        429: E429,
         **AUTH_ERRORS,
     },
 )
 class CheckDomainView(APIView):
     """POST /api/check/ — bir cihazdan gelen DNS sorgusunu aile politikasıyla değerlendirir."""
+
+    # Kullanıcı başına (FS-006): her riskli istek kalıcı bir BlockEvent satırı yazar.
+    throttle_scope = "check"
 
     def post(self, request):
         family = family_of(request.user)
