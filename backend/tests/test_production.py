@@ -1,5 +1,5 @@
-"""Üretim (DEBUG kapalı) davranışı: API belgesinin erişimi, belgede demo şifresi olmaması ve
-demo verisi komutlarının korunması.
+"""Üretim (DEBUG kapalı) davranışı: API belgesinin erişimi, belgede demo şifresi olmaması,
+demo verisi komutlarının korunması, gizli anahtarların ve JWT imza anahtarının doğrulanması.
 
 Ayarlar modül yüklenirken ortam değişkenlerinden hesaplandığı için ortam değişkenine bağlı
 kısımlar (DEBUG'a göre açıklama, FAMSECUR_API_DOCS'un varsayılanı ve doğrulaması) ayrı bir süreçte
@@ -8,20 +8,32 @@ URL'leri yeniden yüklemeye gerek yoktur; override_settings yeterlidir.
 """
 
 import io
+import os
+import subprocess
+import sys
+from unittest import mock
 
+import jwt
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.backends import TokenBackend
+from rest_framework_simplejwt.state import token_backend
 
 from accounts.models import User
 from content.models import ContactRequest
 
-from .test_security import run_manage
+from .test_security import BACKEND_DIR, run_manage
 
 DOC_URLS = ("/api/schema/", "/api/docs/", "/api/redoc/")
 DEMO_PASSWORDS = ("Ebeveyn.12345", "Admin.12345")
-PROD_ENV = {"DJANGO_DEBUG": "0", "DJANGO_SECRET_KEY": "test-icin-sahte-ama-yeterince-uzun-bir-anahtar-0123456789"}
+PROD_ENV = {
+    "DJANGO_DEBUG": "0",
+    "DJANGO_SECRET_KEY": "test-icin-sahte-ama-yeterince-uzun-bir-anahtar-0123456789",
+    "DJANGO_JWT_SIGNING_KEY": "test-icin-ayri-ve-yeterince-uzun-bir-jwt-imza-anahtari-9876543210",
+}
 PRINT_DOCS_MODE = "from django.conf import settings; print(settings.FAMSECUR_API_DOCS)"
 
 
@@ -177,3 +189,150 @@ class SeedCommandTests(APITestCase):
         call_command("seed_families", stdout=io.StringIO(), stderr=err)
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(User.objects.count(), 10)
+
+
+# "manage.py test" alt süreçlere DJANGO_DEBUG=1 geçirir; ayar doğrulaması bu değişkenler olmadan denenir.
+KEY_ENV = ("DJANGO_DEBUG", "DJANGO_SECRET_KEY", "DJANGO_JWT_SIGNING_KEY", "DATABASE_URL")
+GOOD_SECRET = PROD_ENV["DJANGO_SECRET_KEY"]
+GOOD_JWT = PROD_ENV["DJANGO_JWT_SIGNING_KEY"]
+
+
+def import_settings(code="pass", **values):
+    """config.settings'i yalnızca verilen ortam değişkenleriyle ayrı bir süreçte içe aktarır."""
+    full_env = {key: value for key, value in os.environ.items() if key not in KEY_ENV}
+    full_env.update(values)
+    return subprocess.run(
+        [sys.executable, "-c", f"import config.settings as s; {code}"],
+        cwd=BACKEND_DIR, env=full_env, capture_output=True, text=True, timeout=60,
+    )
+
+
+class SecretKeySettingsTests(SimpleTestCase):
+    def assert_refused(self, message, **values):
+        result = import_settings(**values)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ImproperlyConfigured", result.stderr)
+        self.assertIn(message, result.stderr)
+        return result
+
+    def assert_starts(self, code, **values):
+        result = import_settings(code, **values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_forgotten_debug_variable_means_production(self):
+        # Değişken unutulursa geliştirme anahtarlarıyla açılmak yerine gerçek anahtar istenir.
+        self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde")
+        self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde", DJANGO_DEBUG="true")
+        self.assertEqual(
+            self.assert_starts("print(s.DEBUG)", DJANGO_SECRET_KEY=GOOD_SECRET, DJANGO_JWT_SIGNING_KEY=GOOD_JWT),
+            "False",
+        )
+
+    def test_development_uses_separate_dev_only_keys(self):
+        code = (
+            "print(s.DEBUG, s.SECRET_KEY == s.DEV_SECRET_KEY, "
+            "s.SIMPLE_JWT['SIGNING_KEY'] == s.DEV_JWT_SIGNING_KEY, s.SECRET_KEY != s.SIMPLE_JWT['SIGNING_KEY'])"
+        )
+        self.assertEqual(self.assert_starts(code, DJANGO_DEBUG="1"), "True True True True")
+
+    def test_secret_key_is_required_and_checked(self):
+        prod = {"DJANGO_DEBUG": "0", "DJANGO_JWT_SIGNING_KEY": GOOD_JWT}
+        self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde", **prod)
+        self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde", **prod, DJANGO_SECRET_KEY="   ")
+        self.assert_refused("DJANGO_SECRET_KEY depodaki geliştirme anahtarıyla aynı",
+                            **prod, DJANGO_SECRET_KEY=settings.DEV_SECRET_KEY)
+        short = "kisa-ama-gizli-anahtar-" + "k" * 26  # 49 karakter
+        result = self.assert_refused("DJANGO_SECRET_KEY en az 50 karakter", **prod, DJANGO_SECRET_KEY=short)
+        self.assertNotIn(short, result.stderr)  # hata mesajı anahtarı göstermez
+
+    def test_jwt_signing_key_is_required_and_checked(self):
+        prod = {"DJANGO_DEBUG": "0", "DJANGO_SECRET_KEY": GOOD_SECRET}
+        self.assert_refused("DJANGO_JWT_SIGNING_KEY ortam değişkeni üretimde", **prod)
+        for dev_key in (settings.DEV_JWT_SIGNING_KEY, settings.DEV_SECRET_KEY):
+            self.assert_refused("DJANGO_JWT_SIGNING_KEY depodaki geliştirme anahtarıyla aynı",
+                                **prod, DJANGO_JWT_SIGNING_KEY=dev_key)
+        self.assert_refused("DJANGO_JWT_SIGNING_KEY en az 50 karakter", **prod, DJANGO_JWT_SIGNING_KEY="j" * 49)
+        self.assert_refused("DJANGO_JWT_SIGNING_KEY, DJANGO_SECRET_KEY ile aynı olamaz",
+                            **prod, DJANGO_JWT_SIGNING_KEY=GOOD_SECRET)
+
+    def test_valid_production_keys_are_used(self):
+        code = "print(s.DEBUG, s.SECRET_KEY == 's' * 50, s.SIMPLE_JWT['SIGNING_KEY'] == 'j' * 50)"
+        result = self.assert_starts(code, DJANGO_DEBUG="0", DJANGO_SECRET_KEY="s" * 50, DJANGO_JWT_SIGNING_KEY="j" * 50)
+        self.assertEqual(result, "False True True")
+
+    def test_only_manage_py_test_turns_debug_on_by_default(self):
+        full_env = {key: value for key, value in os.environ.items() if key not in KEY_ENV}
+        result = subprocess.run([sys.executable, "manage.py", "check"], cwd=BACKEND_DIR, env=full_env,
+                                capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DJANGO_SECRET_KEY ortam değişkeni üretimde", result.stderr)
+
+
+ISSUE_TOKEN = "from rest_framework_simplejwt.tokens import AccessToken; t = AccessToken(); t['user_id'] = '1'; print(t)"
+VERIFY_TOKEN = (
+    "import os\n"
+    "from rest_framework_simplejwt.exceptions import TokenError\n"
+    "from rest_framework_simplejwt.tokens import AccessToken\n"
+    "try:\n    AccessToken(os.environ['FAMSECUR_TEST_TOKEN']); print('gecerli')\n"
+    "except TokenError:\n    print('gecersiz')"
+)
+
+
+class JwtSigningKeyTests(APITestCase):
+    def setUp(self):
+        User.objects.create_user(email="veli@example.com", password="Guclu.Sifre123")
+        self.admin = User.objects.create_user(email="yonetici@example.com", password="Guclu.Sifre123",
+                                              role=User.Role.ADMIN, is_staff=True)
+
+    def access_token(self):
+        self.client.credentials()
+        response = self.client.post("/api/auth/login/", {"email": "veli@example.com", "password": "Guclu.Sifre123"},
+                                    format="json")
+        return response.data["access"]
+
+    def me(self, token):
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        return self.client.get("/api/auth/me/")
+
+    def test_signing_key_is_not_secret_key(self):
+        self.assertNotEqual(settings.SIMPLE_JWT["SIGNING_KEY"], settings.SECRET_KEY)
+        self.assertEqual(token_backend.signing_key, settings.SIMPLE_JWT["SIGNING_KEY"])
+
+    def test_admin_token_forged_with_secret_key_is_rejected(self):
+        payload = jwt.decode(self.access_token(), options={"verify_signature": False})
+        payload["user_id"] = str(self.admin.pk)
+        forged = jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
+        self.assertEqual(self.me(forged).status_code, 401)
+        # Aynı içerik JWT imza anahtarıyla imzalanınca geçer: ret yalnızca anahtardan kaynaklanır.
+        signed = jwt.encode(payload, settings.SIMPLE_JWT["SIGNING_KEY"], algorithm="HS256")
+        self.assertEqual(self.me(signed).data["email"], "yonetici@example.com")
+
+    def test_changing_secret_key_keeps_tokens_valid(self):
+        token = self.access_token()
+        with override_settings(SECRET_KEY="tamamen-baska-ve-yeni-bir-django-gizli-anahtari-0123456789"):
+            self.assertEqual(self.me(token).status_code, 200)
+
+    def test_changing_signing_key_rejects_old_tokens(self):
+        token = self.access_token()
+        self.assertEqual(self.me(token).status_code, 200)
+        # Açılışta kurulan imza nesnesi, yeni anahtarla kurulmuş olanla değiştirilir (yeniden başlatmanın karşılığı).
+        rotated = TokenBackend(token_backend.algorithm, "yeni-ve-yeterince-uzun-bir-jwt-imza-anahtari-0123456789")
+        with mock.patch("rest_framework_simplejwt.state.token_backend", rotated):
+            self.assertEqual(self.me(token).status_code, 401)
+            self.assertEqual(self.me(self.access_token()).status_code, 200)  # yeni anahtarla verilen geçer
+
+    def test_key_rotation_across_restarts(self):
+        # Ayarlar ve imza anahtarı açılışta okunur; gerçek bir yeniden başlatma ayrı süreçlerle denenir.
+        issued = run_manage("shell", "-c", ISSUE_TOKEN, **PROD_ENV)
+        self.assertEqual(issued.returncode, 0, issued.stderr)
+        token = issued.stdout.strip().splitlines()[-1]
+
+        def verify(**changes):
+            result = run_manage("shell", "-c", VERIFY_TOKEN, **{**PROD_ENV, **changes, "FAMSECUR_TEST_TOKEN": token})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip().splitlines()[-1]
+
+        self.assertEqual(verify(), "gecerli")
+        self.assertEqual(verify(DJANGO_SECRET_KEY="tamamen-baska-ve-yeni-bir-django-gizli-anahtari-0123456789"), "gecerli")
+        self.assertEqual(verify(DJANGO_JWT_SIGNING_KEY="yeni-ve-yeterince-uzun-bir-jwt-imza-anahtari-0123456789"), "gecersiz")

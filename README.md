@@ -198,6 +198,10 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
   ile `127.0.0.1` farklı site sayılır ve çerez gönderilmez.
 - Kara listedeki süresi dolmuş kayıtlar ara sıra
   `python manage.py flushexpiredtokens` ile temizlenebilir.
+- Anahtarlar `SECRET_KEY` ile değil, ayrı `DJANGO_JWT_SIGNING_KEY` ile
+  imzalanır (bkz. [Üretim notları](#üretim-notları)). Bu anahtar
+  değiştirilince verilmiş bütün anahtarlar geçersiz olur ve herkes yeniden
+  giriş yapar; `SECRET_KEY`'in değişmesi oturumları etkilemez.
 
 ### Hız sınırları
 
@@ -378,6 +382,15 @@ komutları yalnızca `backend` klasöründe, `npm` komutları yalnızca `fronten
 klasöründe çalıştırılır. `backend` klasöründe `npm` çalıştırmayın; orada
 `package.json` yoktur ve hata alırsınız.
 
+`DEBUG` varsayılan olarak **kapalıdır**. Geliştirmede backend komutlarını
+çalıştıracağınız terminalde önce `DJANGO_DEBUG=1` ayarlayın (aşağıdaki
+adımlarda var). Ayarlamazsanız Django üretim kurallarıyla açılmaya çalışır ve
+`DJANGO_SECRET_KEY ortam değişkeni üretimde (DJANGO_DEBUG=0) zorunludur`
+hatasıyla durur. Değişken yalnızca o terminalde geçerlidir; yeni bir terminal
+açınca tekrar ayarlayın. Tüm geliştirme değişkenlerinin listesi
+`backend/.env.example` dosyasındadır (proje `python-dotenv` kullanmaz, dosya
+kendiliğinden okunmaz). `python manage.py test` bu değişkene ihtiyaç duymaz.
+
 ### Windows'ta adım adım
 
 Aşağıdaki komutlar PowerShell içindir (VS Code terminali de varsayılan olarak
@@ -390,6 +403,7 @@ cd backend
 py -m venv .venv                     # "py" yoksa: python -m venv .venv
 .venv\Scripts\Activate.ps1           # satır başında (.venv) görünmeli
 pip install -r requirements.txt
+$env:DJANGO_DEBUG = "1"              # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate             # oturum kara listesi tabloları da burada oluşur
 python manage.py seed_demo           # demo hesapları ve örnek veri
 python manage.py runserver           # http://127.0.0.1:8000 — bu terminali açık bırakın
@@ -402,7 +416,8 @@ bir kez şunu çalıştırıp tekrar deneyin:
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 ```
 
-Komut İstemi (cmd) kullanıyorsanız etkinleştirme komutu `.venv\Scripts\activate.bat` olur.
+Komut İstemi (cmd) kullanıyorsanız etkinleştirme komutu `.venv\Scripts\activate.bat`,
+geliştirme modu komutu `set DJANGO_DEBUG=1` olur.
 
 **2. terminal: frontend** (yeni bir terminal açın, proje klasörüne girin)
 
@@ -417,7 +432,7 @@ biriyle giriş yapın.
 
 **Sonraki açılışlarda** yalnızca şunlar yeterlidir:
 
-- 1. terminal: `cd backend`, `.venv\Scripts\Activate.ps1`, `python manage.py runserver`
+- 1. terminal: `cd backend`, `.venv\Scripts\Activate.ps1`, `$env:DJANGO_DEBUG = "1"`, `python manage.py runserver`
 - 2. terminal: `cd frontend`, `npm run dev`
 
 **Güncelleme çektikten sonra** (`git pull` ya da yeni dal) 1. terminalde
@@ -439,10 +454,16 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+export DJANGO_DEBUG=1            # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate
 python manage.py seed_demo       # demo hesapları ve örnek veri
 python manage.py runserver       # http://127.0.0.1:8000
 ```
+
+Sonraki açılışlarda: `cd backend`, `source .venv/bin/activate`,
+`export DJANGO_DEBUG=1`, `python manage.py runserver`. `backend/.env.example`
+dosyasını `.env` olarak kopyalayıp düzenlediyseniz `export` yerine
+`set -a && . ./.env && set +a` ile hepsini birden yükleyebilirsiniz.
 
 Testler:
 
@@ -568,8 +589,19 @@ komut uyarı yazar.
 
 ### Üretim notları
 
-`DJANGO_DEBUG=0`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` ve
-`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın. Demo şifrelerini
+`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS` ve
+`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
+tanımsız bırakın ya da `0` yapın. `DEBUG` kapalıyken iki gizli anahtardan
+biri eksikse, depodaki geliştirme anahtarlarından birine eşitse, 50
+karakterden kısaysa ya da iki anahtar birbirine eşitse sunucu
+`ImproperlyConfigured` hatasıyla açılmaz. Her anahtarı ayrı ayrı şu komutla
+üretin:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(64))"
+```
+
+Demo şifrelerini
 kullanmayın: `seed_demo` ve `seed_families` üretimde `--force` olmadan
 çalışmaz. API belgesi (`/api/schema/`, `/api/docs/`, `/api/redoc/`) üretimde
 varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
@@ -578,6 +610,10 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
+| `DJANGO_DEBUG` | `0` | Yalnızca `1` geliştirme modunu açar (ayrıntılı hata sayfası, depodaki geliştirme anahtarları). Üretimde tanımsız bırakın ya da `0` yapın |
+| `DJANGO_SECRET_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Django'nun oturum, CSRF ve parola sıfırlama imzaları. En az 50 karakter, geliştirme anahtarına eşit olamaz |
+| `DJANGO_JWT_SIGNING_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Erişim ve yenileme anahtarlarının (JWT) imza anahtarı. Aynı kurallar; ayrıca `DJANGO_SECRET_KEY`'e eşit olamaz. Değiştirilirse bütün oturumlar kapanır, herkes yeniden giriş yapar |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Virgülle ayrılmış, sitenin yanıt vereceği alan adları, ör. `famsecur.com,www.famsecur.com` |
 | `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
 | `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com` |
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
@@ -592,7 +628,11 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 açılır ve oturum çerezi `Secure` olur. Ayarları denetlemek için:
 
 ```bash
-DJANGO_DEBUG=0 DJANGO_SECRET_KEY=uzun-rastgele-bir-anahtar python manage.py check --deploy
+DJANGO_DEBUG=0 \
+DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+DJANGO_JWT_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+DJANGO_ALLOWED_HOSTS=famsecur.com \
+python manage.py check --deploy
 ```
 
 **Zamanlanmış görevler.** Gunicorn birden fazla worker ile çalıştığında

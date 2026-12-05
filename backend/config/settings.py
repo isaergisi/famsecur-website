@@ -12,12 +12,47 @@ from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or (
-    "dev-only-insecure-key-change-me-in-production-0123456789" if DEBUG else None
-)
-if not SECRET_KEY:
-    raise RuntimeError("DJANGO_SECRET_KEY ortam değişkeni üretimde zorunludur.")
+# DEBUG yalnızca açıkça DJANGO_DEBUG=1 verilince açılır; değişken unutulursa site üretim ayarlarıyla açılır
+# (ya da gizli anahtarlar eksikse hiç açılmaz). Geliştirme için bkz. backend/.env.example ve README, "Kurulum".
+DEBUG = os.environ.get("DJANGO_DEBUG", "0") == "1"
+
+# Depoda herkese açık duran geliştirme anahtarları: yalnızca DEBUG açıkken kullanılır, üretimde reddedilir.
+DEV_SECRET_KEY = "dev-only-insecure-key-change-me-in-production-0123456789"  # nosec B105
+DEV_JWT_SIGNING_KEY = "dev-only-insecure-jwt-signing-key-change-me-in-production-0123456789"
+MIN_KEY_LENGTH = 50
+KEY_HELP = 'Üretmek için: python -c "import secrets; print(secrets.token_urlsafe(64))"'
+
+
+def secret_from_env(name, dev_value):
+    """Gizli anahtarı ortam değişkeninden okur. DEBUG kapalıyken değişken zorunludur; geliştirme
+    anahtarına eşit ya da MIN_KEY_LENGTH karakterden kısa bir değerle sunucu açılmaz. Hata mesajı
+    anahtarın kendisini göstermez."""
+    value = os.environ.get(name, "")
+    if DEBUG:
+        return value or dev_value
+    if not value.strip():
+        raise ImproperlyConfigured(
+            f"{name} ortam değişkeni üretimde (DJANGO_DEBUG=0) zorunludur. {KEY_HELP}. "
+            "Geliştirme yapıyorsanız DJANGO_DEBUG=1 verin (bkz. backend/.env.example)."
+        )
+    if value in (DEV_SECRET_KEY, DEV_JWT_SIGNING_KEY):
+        raise ImproperlyConfigured(
+            f"{name} depodaki geliştirme anahtarıyla aynı; bu anahtar herkese açıktır ve üretimde "
+            f"kullanılamaz. {KEY_HELP}."
+        )
+    if len(value) < MIN_KEY_LENGTH:
+        raise ImproperlyConfigured(f"{name} en az {MIN_KEY_LENGTH} karakter olmalıdır. {KEY_HELP}.")
+    return value
+
+
+SECRET_KEY = secret_from_env("DJANGO_SECRET_KEY", DEV_SECRET_KEY)
+# JWT'ler SECRET_KEY ile değil ayrı bir anahtarla imzalanır: SECRET_KEY sızsa ya da değiştirilse bile
+# oturumlar etkilenmez; JWT anahtarı değiştirilince verilmiş bütün erişim/yenileme anahtarları geçersiz olur.
+JWT_SIGNING_KEY = secret_from_env("DJANGO_JWT_SIGNING_KEY", DEV_JWT_SIGNING_KEY)
+if not DEBUG and JWT_SIGNING_KEY == SECRET_KEY:
+    raise ImproperlyConfigured(
+        f"DJANGO_JWT_SIGNING_KEY, DJANGO_SECRET_KEY ile aynı olamaz; ayrı bir anahtar üretin. {KEY_HELP}."
+    )
 
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
 
@@ -150,6 +185,7 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
     "ROTATE_REFRESH_TOKENS": True,

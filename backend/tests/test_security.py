@@ -248,6 +248,7 @@ class DeploySettingsTests(BaseAPITest):
             "check", "--deploy", "--fail-level", "WARNING",
             DJANGO_DEBUG="0",
             DJANGO_SECRET_KEY="sahte-ama-uzun-ve-rastgele-gorunen-anahtar-Qx7!pL2#vN9$kR4^mW8&zT1",
+            DJANGO_JWT_SIGNING_KEY="baska-bir-sahte-ama-uzun-jwt-imza-anahtari-Hd3!sK8#wB5$yN2^cF6&",
             DJANGO_ALLOWED_HOSTS="famsecur.example",
             CSRF_TRUSTED_ORIGINS="https://famsecur.example,https://www.famsecur.example",
         )
@@ -263,7 +264,8 @@ class DeploySettingsTests(BaseAPITest):
         )
         result = run_manage(
             "shell", "-c", code,
-            DJANGO_DEBUG="0", DJANGO_SECRET_KEY="x" * 60, DJANGO_SECURE_HSTS_SECONDS="31536000",
+            DJANGO_DEBUG="0", DJANGO_SECRET_KEY="x" * 60, DJANGO_JWT_SIGNING_KEY="y" * 60,
+            DJANGO_SECURE_HSTS_SECONDS="31536000",
             DJANGO_SECURE_PROXY_SSL_HEADER="1", CSRF_TRUSTED_ORIGINS="https://famsecur.example",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
