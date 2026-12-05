@@ -181,8 +181,21 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
   bir kez yenileyip isteği tekrarlar; yenilenemezse oturum kapatılır
   (`frontend/src/api.js`).
 - **Her yenilemede** kullanılan yenileme anahtarı kara listeye alınır, yenisi
-  çereze yazılır (`ROTATE_REFRESH_TOKENS` + `BLACKLIST_AFTER_ROTATION`). Eski
-  bir anahtar tekrar kullanılırsa 401 döner.
+  çereze yazılır. Yenileme atomiktir: aynı anahtarla eşzamanlı gelen
+  isteklerden yalnızca biri yeni anahtar alır, diğerleri 401 (PostgreSQL'de
+  satır kilidi, SQLite'ta kara liste tablosunun benzersizlik kısıtı).
+- **Yeniden kullanım tespiti:** kara listedeki (daha önce kullanılmış ya da
+  çıkışta kapatılmış) bir yenileme anahtarı tekrar gelirse anahtar çalınmış
+  olabilir; hangi kopyanın meşru olduğu bilinemediği için kullanıcının **bütün**
+  oturumları kapatılır (bütün yenileme anahtarları kara listeye alınır,
+  `token_version` artar) ve `famsecur.audit` logger'ına kullanıcı kimliği ve
+  IP adresiyle WARNING yazılır (anahtarın kendisi loglanmaz). Yan etki: yenileme
+  yanıtı ağda kaybolan bir istemci eski anahtarla yeniden denerse o kullanıcı
+  her yerden çıkış yapmış olur.
+- **Mutlak oturum ömrü:** yenileme anahtarının 7 günlük süresi her yenilemede
+  baştan başlar, ama şifreyle giriş anı (`auth_time` claim'i) zincir boyunca
+  taşınır. `FAMSECUR_SESSION_MAX_DAYS` (varsayılan 30) gün geçince yenileme
+  reddedilir ve yeniden giriş gerekir.
 - **Çıkış** (`POST /api/auth/logout/`) yenileme anahtarını kara listeye alır ve
   çerezi siler. Anahtar yoksa ya da geçersizse 400 döner.
 - **Şifre değiştirilince** (API, Django admin ya da `changepassword` komutuyla)
@@ -782,7 +795,8 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
 | `FAMSECUR_LOGIN_MAX_FAILURES` | `10` | Hesap bazlı giriş sınırı: pencere içinde aynı e-postaya izin verilen başarısız deneme sayısı (bkz. [Hız sınırları](#hız-sınırları)) |
 | `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Hesap bazlı giriş sınırının penceresi (dakika). İkisi de pozitif tam sayı olmalı, yoksa sunucu açılmaz |
-| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield` ve `django.security` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
+| `FAMSECUR_SESSION_MAX_DAYS` | `30` | Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir (bkz. [Oturum yönetimi](#oturum-yönetimi)) |
+| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield`, `django.security` ve `famsecur.audit` logger'larının seviyesi: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 
 Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
 kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama

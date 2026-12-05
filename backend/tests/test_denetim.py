@@ -3,10 +3,11 @@
 Her sınıfın adı ve belge metni ilgili bulgu kimliğini (FS-xxx) taşır. Testler ağa çıkmaz.
 """
 
+import unittest
 from unittest import mock
 from urllib.parse import urlencode
 
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 from rest_framework import status
 
 from .test_api import BaseAPITest
@@ -260,3 +261,125 @@ class SessionRevocationTests(BaseAPITest):
         legacy = RefreshToken.for_user(User.objects.get(email="veli@example.com"))
         self.assertEqual(self.me(str(legacy.access_token)).status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(self.refresh(str(legacy)).status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class RefreshReuseTests(BaseAPITest):
+    """FS-005: yenileme anahtarının yeniden kullanımı bütün zinciri iptal etmeli, eşzamanlı yenilemede yalnızca
+    bir istek kazanmalı ve oturumun mutlak bir ömrü olmalı."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.client.cookies.clear()
+        response = self.client.post(LOGIN, CREDENTIALS, format="json")
+        self.first = response.cookies[COOKIE].value
+
+    def refresh(self, token, **extra):
+        self.client.cookies.clear()
+        return self.client.post(REFRESH, {"refresh": token}, format="json", **extra)
+
+    def test_reuse_revokes_every_session_of_the_user(self):
+        rotated = self.refresh(self.first)
+        self.assertEqual(rotated.status_code, status.HTTP_200_OK)
+        thief_refresh, thief_access = rotated.cookies[COOKIE].value, rotated.data["access"]
+        other_device = self.client.post(LOGIN, CREDENTIALS, format="json").cookies[COOKIE].value
+        with self.assertLogs("famsecur.audit", "WARNING") as logs:
+            reused = self.refresh(self.first, REMOTE_ADDR="198.51.100.23")
+        self.assertEqual(reused.status_code, status.HTTP_401_UNAUTHORIZED)
+        # Hırsızın elindeki yeni zincir, kullanıcının diğer cihazı ve erişim anahtarları da düşer.
+        self.assertEqual(self.refresh(thief_refresh).status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(self.refresh(other_device).status_code, status.HTTP_401_UNAUTHORIZED)
+        me = self.client.get("/api/auth/me/", HTTP_AUTHORIZATION=f"Bearer {thief_access}")
+        self.assertEqual(me.status_code, status.HTTP_401_UNAUTHORIZED)
+        from accounts.models import User
+
+        user = User.objects.get(email="veli@example.com")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(f"user_id={user.pk}", logs.output[0])
+        self.assertIn("198.51.100.23", logs.output[0])
+        self.assertNotIn(self.first, logs.output[0])  # anahtarın kendisi loglanmaz
+        # Yeniden giriş çalışır.
+        self.assertEqual(self.client.post(LOGIN, CREDENTIALS, format="json").status_code, status.HTTP_200_OK)
+
+    def test_race_loser_gets_401_and_no_second_chain(self):
+        # Eşzamanlı iki istekte ikincisi "kara listede mi" denetimini birinciyle aynı anda geçer ve kara listeye
+        # yazarken benzersizlik kısıtına takılır. Bu durum burada sırayla taklit edilir.
+        from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+
+        self.assertEqual(self.refresh(self.first).status_code, status.HTTP_200_OK)
+        before = OutstandingToken.objects.count()
+        exists = mock.patch("accounts.views.token_is_blacklisted", return_value=False)
+        with exists:
+            response = self.refresh(self.first)
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(OutstandingToken.objects.count(), before)  # yeni anahtar verilmedi
+        self.assertEqual(BlacklistedToken.objects.filter(token__jti__isnull=False).count(), 1)
+
+    def test_session_has_absolute_lifetime(self):
+        from accounts import tokens
+
+        now = tokens.time.time()
+        token = self.first
+        # 29. günde yenileme çalışır, auth_time zincir boyunca taşınır.
+        with mock.patch.object(tokens.time, "time", return_value=now + 29 * 86400):
+            response = self.refresh(token)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            token = response.cookies[COOKIE].value
+        from rest_framework_simplejwt.tokens import UntypedToken
+
+        self.assertAlmostEqual(UntypedToken(token)["auth_time"], int(now), delta=5)
+        # 30 günü (FAMSECUR_SESSION_MAX_DAYS) geçince reddedilir.
+        with mock.patch.object(tokens.time, "time", return_value=now + 30 * 86400 + 60):
+            self.assertEqual(self.refresh(token).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @override_settings(FAMSECUR_SESSION_MAX_DAYS=1)
+    def test_session_lifetime_is_configurable(self):
+        from accounts import tokens
+
+        with mock.patch.object(tokens.time, "time", return_value=tokens.time.time() + 86400 + 60):
+            self.assertEqual(self.refresh(self.first).status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+def postgres_url():
+    import os
+
+    url = os.environ.get("DATABASE_URL", "")
+    return url if url.startswith(("postgres://", "postgresql://")) else ""
+
+
+@unittest.skipUnless(postgres_url(), "Eşzamanlılık testi yalnızca DATABASE_URL PostgreSQL olduğunda çalışır.")
+class ConcurrentRefreshTests(TransactionTestCase):
+    """FS-005: aynı yenileme anahtarıyla eşzamanlı 10 istekten yalnızca biri yeni anahtar almalı (satır kilidi).
+    SQLite satır kilidini desteklemediği için bu test PostgreSQL'de koşar; SQLite'ta yarışı kaybeden isteğin
+    yolu RefreshReuseTests.test_race_loser_gets_401_and_no_second_chain ile denenir."""
+
+    def test_only_one_concurrent_refresh_wins(self):
+        import threading
+
+        from django.core.cache import cache
+        from django.db import connection
+        from rest_framework.test import APIClient
+
+        from accounts.models import User
+        from accounts.tokens import VersionedRefreshToken
+
+        cache.clear()
+        user = User.objects.create_user("veli@example.com", "Guclu.Sifre123")
+        token = str(VersionedRefreshToken.for_user(user))
+        barrier = threading.Barrier(10)
+        codes = []
+
+        def worker():
+            try:
+                client = APIClient()
+                barrier.wait()
+                codes.append(client.post(REFRESH, {"refresh": token}, format="json").status_code)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(codes), [200] + [401] * 9)

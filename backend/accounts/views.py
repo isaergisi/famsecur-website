@@ -1,12 +1,15 @@
+import logging
+
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer
 from rest_framework import generics, serializers, status, viewsets
 from rest_framework.exceptions import AuthenticationFailed, Throttled
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -24,7 +27,9 @@ from .serializers import (
     RegisterSerializer,
     UserSerializer,
 )
-from .tokens import VersionedRefreshToken, token_matches_user
+from .tokens import RotatingRefreshToken, VersionedRefreshToken, session_expired, token_matches_user
+
+audit_logger = logging.getLogger("famsecur.audit")
 
 TAG = "Kimlik doğrulama"
 COOKIE_NOTE = (
@@ -47,20 +52,6 @@ RefreshRequest = inline_serializer(
         ),
     },
 )
-
-
-class VersionedTokenRefreshSerializer(TokenRefreshSerializer):
-    """Yenilemeden önce kullanıcının aktif olduğunu ve anahtarın token_version'ının güncel olduğunu
-    denetler (FS-004); simplejwt 5.3.x yenilemede is_active'e de bakmıyordu."""
-
-    token_class = VersionedRefreshToken
-
-    def validate(self, attrs):
-        refresh = self.token_class(attrs["refresh"])
-        user = User.objects.filter(pk=refresh.payload.get(jwt_settings.USER_ID_CLAIM)).first()
-        if user is None or not user.is_active or not token_matches_user(refresh, user):
-            raise AuthenticationFailed("Oturum geçersiz.", code="token_revoked")
-        return super().validate(attrs)
 
 
 def set_refresh_cookie(response, refresh):
@@ -92,14 +83,31 @@ def refresh_from_request(request):
     return token or request.COOKIES.get(settings.REFRESH_COOKIE_NAME) or None
 
 
-def session_expired(detail="Oturumun süresi dolmuş veya oturum kapatılmış. Lütfen yeniden giriş yapın."):
+def session_expired_response(detail="Oturumun süresi dolmuş veya oturum kapatılmış. Lütfen yeniden giriş yapın."):
     return clear_refresh_cookie(Response({"detail": detail, "errors": {}}, status=status.HTTP_401_UNAUTHORIZED))
 
 
 def blacklist_user_tokens(user):
-    """Kullanıcının kara listede olmayan bütün yenileme anahtarlarını kara listeye alır."""
+    """Kullanıcının kara listede olmayan bütün yenileme anahtarlarını kara listeye alır. Eşzamanlı bir
+    yenileme aynı anahtarı kara listeye yazmışsa çakışma yok sayılır."""
     outstanding = OutstandingToken.objects.filter(user=user, blacklistedtoken__isnull=True)
-    BlacklistedToken.objects.bulk_create([BlacklistedToken(token=token) for token in outstanding])
+    BlacklistedToken.objects.bulk_create([BlacklistedToken(token=token) for token in outstanding], ignore_conflicts=True)
+
+
+def token_is_blacklisted(outstanding):
+    return BlacklistedToken.objects.filter(token=outstanding).exists()
+
+
+def revoke_all_sessions(user, request):
+    """Yeniden kullanım tespitinde: kullanıcının bütün yenileme anahtarlarını kara listeye alır ve
+    token_version'ı artırarak erişim anahtarlarını da geçersiz kılar. Anahtarın kendisi loglanmaz."""
+    blacklist_user_tokens(user)
+    user.revoke_tokens()
+    user.save(update_fields=["token_version"])
+    audit_logger.warning(
+        "Kara listedeki yenileme anahtarı yeniden kullanıldı; kullanıcının bütün oturumları kapatıldı "
+        "(user_id=%s, ip=%s).", user.pk, BaseThrottle().get_ident(request),
+    )
 
 
 @extend_schema(
@@ -179,16 +187,43 @@ class RefreshView(APIView):
     authentication_classes = []
 
     def post(self, request):
-        token = refresh_from_request(request)
-        if not token:
-            return session_expired("Oturum bulunamadı. Lütfen giriş yapın.")
-        serializer = VersionedTokenRefreshSerializer(data={"refresh": token})
+        raw = refresh_from_request(request)
+        if not raw:
+            return session_expired_response("Oturum bulunamadı. Lütfen giriş yapın.")
         try:
-            serializer.is_valid(raise_exception=True)
-        except (TokenError, AuthenticationFailed, User.DoesNotExist):
-            return session_expired()
-        response = Response({"access": serializer.validated_data["access"]})
-        return set_refresh_cookie(response, serializer.validated_data["refresh"])
+            token = RotatingRefreshToken(raw)  # imza, süre, tür; kara liste aşağıda kilit altında
+        except TokenError:
+            return session_expired_response()
+        user = User.objects.filter(pk=token.payload.get(jwt_settings.USER_ID_CLAIM)).first()
+        if user is None or not user.is_active or not token_matches_user(token, user) or session_expired(token):
+            return session_expired_response()
+
+        # Yenileme atomik (FS-005): aynı anahtarla eşzamanlı gelen isteklerden yalnızca biri yeni anahtar alır.
+        # PostgreSQL'de OutstandingToken satırı select_for_update ile kilitlenir; diğer istekler bekler, sonra
+        # anahtarı kara listede bulur. SQLite satır kilidini desteklemez (select_for_update etkisizdir); orada
+        # da BlacklistedToken.token'ın benzersizliği güvenliği sağlar: kara listeye ikinci yazma
+        # IntegrityError alır ve o istek 401 döner. Kara listeye get_or_create değil create ile yazılır.
+        with transaction.atomic():
+            # Modelin varsayılan sıralaması (user) dış birleşim ekler; PostgreSQL onu FOR UPDATE ile kilitlemez.
+            outstanding = (
+                OutstandingToken.objects.order_by().select_for_update(of=("self",))
+                .filter(jti=token[jwt_settings.JTI_CLAIM]).first()
+            )
+            if outstanding is None:
+                return session_expired_response()
+            if token_is_blacklisted(outstanding):
+                # Zaten kullanılmış (döndürülmüş ya da çıkışta kapatılmış) anahtar tekrar geldi: anahtar
+                # çalınmış olabilir. Hangi kopyanın meşru olduğu bilinemediği için bütün zincir iptal edilir.
+                revoke_all_sessions(user, request)
+                return session_expired_response()
+            try:
+                with transaction.atomic():
+                    BlacklistedToken.objects.create(token=outstanding)
+            except IntegrityError:
+                return session_expired_response()
+            new = VersionedRefreshToken.for_user(user, auth_time=token["auth_time"])
+        response = Response({"access": str(new.access_token)})
+        return set_refresh_cookie(response, new)
 
 
 @extend_schema(

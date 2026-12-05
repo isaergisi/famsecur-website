@@ -190,7 +190,8 @@ else:
 
 # Loglar standart hataya (stderr) yazılır; gunicorn/systemd bunları journal'a ya da log dosyasına taşır.
 # "config" hız sınırının Redis hatalarını (config.throttling), "shield" zamanlayıcıyı ve yapay zekâ modelini,
-# "django.security" ALLOWED_HOSTS, CSRF gibi güvenlik olaylarını kapsar. Seviye DJANGO_LOG_LEVEL ile.
+# "django.security" ALLOWED_HOSTS, CSRF gibi güvenlik olaylarını, "famsecur.audit" yönetici işlemlerini ve
+# oturum güvenliği olaylarını (ör. yenileme anahtarının yeniden kullanımı) kapsar. Seviye DJANGO_LOG_LEVEL ile.
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 DJANGO_LOG_LEVEL = os.environ.get("DJANGO_LOG_LEVEL", "").strip().upper() or "INFO"
 if DJANGO_LOG_LEVEL not in LOG_LEVELS:
@@ -209,7 +210,7 @@ LOGGING = {
     },
     "loggers": {
         name: {"handlers": ["console"], "level": DJANGO_LOG_LEVEL, "propagate": False}
-        for name in ("config", "shield", "django.security")
+        for name in ("config", "shield", "django.security", "famsecur.audit")
     },
 }
 
@@ -287,6 +288,9 @@ REST_FRAMEWORK = {
 # kadar başarısız denemeden sonra, pencere kayana kadar giriş 429 döner. IP sınırından (auth) bağımsızdır.
 FAMSECUR_LOGIN_MAX_FAILURES = env_positive_int("FAMSECUR_LOGIN_MAX_FAILURES", 10)
 FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES = env_positive_int("FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES", 15)
+
+# Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir, yeniden giriş gerekir.
+FAMSECUR_SESSION_MAX_DAYS = env_positive_int("FAMSECUR_SESSION_MAX_DAYS", 30)
 
 SIMPLE_JWT = {
     "SIGNING_KEY": JWT_SIGNING_KEY,

@@ -110,7 +110,7 @@ class LoggingSettingsTests(SimpleTestCase):
     def test_level_defaults_to_info_and_can_be_changed(self):
         code = "import config.settings as s; print(s.LOGGING['loggers']['config']['level'], sorted(s.LOGGING['loggers']))"
         result = run_python(code, DJANGO_DEBUG="1")
-        self.assertEqual(result.stdout.strip(), "INFO ['config', 'django.security', 'shield']", result.stderr)
+        self.assertEqual(result.stdout.strip(), "INFO ['config', 'django.security', 'famsecur.audit', 'shield']", result.stderr)
         result = run_python(code, DJANGO_DEBUG="1", DJANGO_LOG_LEVEL=" warning ")
         self.assertTrue(result.stdout.startswith("WARNING "), result.stderr)
 
