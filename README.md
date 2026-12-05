@@ -229,7 +229,7 @@ Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağın�
   son adres istemci sayılır. Bu durumda vekil, istemcinin gönderdiği başlığı
   **ezmelidir**: nginx'te `proxy_set_header X-Forwarded-For $remote_addr;`
   (`$proxy_add_x_forwarded_for` değil). Yoksa istemci başlığa istediği adresi
-  yazar.
+  yazar. Hazır ayar: [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
 
 Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
 hatasıyla açılmaz.
@@ -646,6 +646,10 @@ varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
 `FAMSECUR_API_DOCS=admin` verin. Bu modda belgeyi tarayıcıda açacak yönetici
 hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-noktaları)).
 
+nginx arkasında yayında ayrıca `DJANGO_NUM_PROXIES=1`, `DJANGO_SECURE_PROXY_SSL_HEADER=1` ve gerçek alan
+adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
+[SEO ve yayın](#seo-ve-yayın).
+
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
 | `DJANGO_DEBUG` | `0` | Yalnızca `1` geliştirme modunu açar (ayrıntılı hata sayfası, depodaki geliştirme anahtarları). Üretimde tanımsız bırakın ya da `0` yapın |
@@ -749,17 +753,65 @@ botlar ve WhatsApp/LinkedIn/X önizlemeleri de sayfanın gerçek metnini, başl�
 | `spa.html` | `/panel` ve `/yonetim` altındaki her adres için içeriksiz uygulama kabuğu (`noindex`) |
 | `404.html` | Bilinmeyen adresler, HTTP 404 koduyla |
 | `robots.txt`, `sitemap.xml` | Arama motorları |
+| `csp-script-hash.txt` | Satır içi JSON-LD betiğinin `'sha256-...'` hash'i; nginx'teki Content-Security-Policy'ye yazılır (aşağıda) |
 
 `npm run preview` bu yönlendirmeyi yerelde taklit eder. Yayında web sunucusu da aynı kuralları uygulamalıdır.
-Örnek nginx ayarı:
+HTTPS, güvenlik başlıkları ve Content-Security-Policy dâhil eksiksiz örnek:
+[`deploy/nginx.conf.example`](deploy/nginx.conf.example). Özeti:
 
 ```nginx
 root /var/www/famsecur/dist;
-location /api/ { proxy_pass http://127.0.0.1:8000; }
+location /api/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;   # istemcinin gönderdiğini ezer
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+# /django-admin/ aynı proxy ayarlarıyla; /static/ → collectstatic çıktısı
 location ~ ^/(panel|yonetim)(/|$) { try_files /spa.html =404; }
 location / { try_files $uri $uri/index.html =404; }
 error_page 404 /404.html;
 ```
+
+Bu düzende Django için şu ortam değişkenleri **gereklidir** (bkz. [Üretim notları](#üretim-notları)):
+
+- `DJANGO_NUM_PROXIES=1`: hız sınırı istemcinin adresini nginx'in yazdığı `X-Forwarded-For`'dan okur.
+  nginx'in önünde ayrıca bir CDN ya da yük dengeleyici varsa nginx'te `set_real_ip_from` ve
+  `real_ip_header` ile `$remote_addr`'ı gerçek istemci adresine çevirin; yoksa bütün ziyaretçiler tek
+  adres sayılır.
+- `DJANGO_SECURE_PROXY_SSL_HEADER=1`: isteğin HTTPS olduğu `X-Forwarded-Proto`'dan anlaşılır (aksi hâlde
+  `SECURE_SSL_REDIRECT` sonsuz yönlendirme döngüsüne girer).
+- `DJANGO_ALLOWED_HOSTS=<gerçek alan adı>` (ör. `famsecur.com,www.famsecur.com`): nginx `Host` başlığını
+  olduğu gibi iletir; Django yalnızca bu adlara yanıt verir. Örnekteki `default_server` blokları tanımsız
+  adlarla gelen istekleri Django'ya ulaşmadan keser.
+
+**Güvenlik başlıkları.** Statik sayfalarda (herkese açık sayfalar, `/panel`, `/yonetim`, 404)
+`Strict-Transport-Security`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` (kamera,
+mikrofon, konum kapalı), `X-Frame-Options` ve `Content-Security-Policy` nginx'ten gelir. `/api/` ve
+`/django-admin/` yanıtlarında bu başlıkları Django kendisi gönderir; nginx orada yalnızca
+`Permissions-Policy` ekler. Böylece başlıklar iki kez gitmez ve uygulamanın CSP'si yönetim paneliyle
+Swagger sayfasını bozmaz. nginx `add_header`'ları yalnızca kendi `add_header`'ı olmayan konumlara
+devrettiği için statik konumlara yeni bir `add_header` eklerseniz bütün başlık bloğunu oraya kopyalayın.
+
+**Content-Security-Policy ve JSON-LD hash'i.** Politika satır içi betik ve stile izin vermez
+(`'unsafe-inline'` yok). Sayfadaki tek satır içi betik, build'de eklenen JSON-LD'dir; onun hash'i
+`script-src`'ye yazılır. Hash fiyatlar (`PLANS`) ya da `VITE_SITE_URL` değişince değişir:
+
+1. `npm run build` hash'i `frontend/dist/csp-script-hash.txt` dosyasına yazar ve her HTML sayfasındaki
+   satır içi betiğin bu hash'le eşleştiğini doğrular (`scripts/check-csp-hash.mjs`; eşleşmezse build durur).
+   Prerender edilen bütün sayfalar aynı JSON-LD'yi kullandığı için tek hash yeterlidir.
+2. Dosyanın içeriğini (tırnaklarıyla, ör. `'sha256-AbC...='`) nginx ayarındaki
+   `set $famsecur_csp_script_hash "...";` satırına yazın ya da dağıtım betiğinde üretip `include` edin
+   (komut örnek dosyada).
+3. `sudo nginx -t && sudo systemctl reload nginx`.
+
+JSON-LD bir veri bloğu olduğu için tarayıcılar onu çalıştırmaz ve HTML standardına göre CSP denetimine de
+sokmaz; hash'in eskimesi siteyi bozmaz ama politikanın güncel kalması için her fiyat değişikliğinde
+yenileyin. Stiller `/assets/*.css` dosyasındadır; prerender edilen HTML'de `style="..."` ya da `<style>`
+yoktur, paneldeki çubuk genişlikleri JavaScript ile (`element.style`) verildiği için CSP'ye takılmaz.
+Fontlar build'de CSS'e `data:` olarak gömülmez, ayrı dosya olarak çıkar (`vite.config.js`,
+`assetsInlineLimit`); bu sayede `font-src 'self'` yeterlidir.
+API ayrı bir alan adındaysa (`VITE_API_URL`) o adresi `$famsecur_api_origin` ile `connect-src`'ye ekleyin.
 
 Yayından sonra Google Search Console'da alan adı mülkünü doğrulayın, `https://<alan-adı>/sitemap.xml`
 adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
@@ -779,7 +831,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       98 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
+  tests/       135 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
@@ -791,4 +843,8 @@ frontend/
   src/seo.js            sayfa başlıkları/açıklamaları, sitemap, robots ve JSON-LD üretimi
   src/entry-server.jsx  build sırasında statik HTML üretimi için sunucu tarafı giriş
   scripts/prerender.mjs herkese açık sayfaları dist'e HTML olarak yazar
+  scripts/check-csp-hash.mjs  satır içi JSON-LD'nin dist/csp-script-hash.txt ile eşleştiğini doğrular
+deploy/
+  nginx.conf.example    HTTPS, ters vekil başlıkları, güvenlik başlıkları ve CSP içeren nginx örneği
+.github/CODEOWNERS      backend/ml/model/ (yapay zekâ modeli ve özeti) değişiklikleri için depo sahibinin onayı
 ```

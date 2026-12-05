@@ -1,0 +1,128 @@
+# FamSecur için örnek nginx ayarı (/etc/nginx/sites-available/famsecur).
+#
+# Düzen: nginx HTTPS'i sonlandırır, frontend/dist'i (npm run build çıktısı) statik olarak sunar,
+# /api/ ve /django-admin/ isteklerini 127.0.0.1:8000'deki Django'ya (gunicorn) iletir.
+#
+# Bu düzende Django'nun ortam değişkenleri şunlar olmalıdır (README, "Üretim notları"):
+#   DJANGO_NUM_PROXIES=1               hız sınırı istemci adresini aşağıda ezilen X-Forwarded-For'dan okur
+#   DJANGO_SECURE_PROXY_SSL_HEADER=1   istek HTTPS mi, X-Forwarded-Proto'dan anlaşılır
+#   DJANGO_ALLOWED_HOSTS=famsecur.com,www.famsecur.com   gerçek alan adlarınız (Host başlığı aynen iletilir)
+#
+# <...> ile yazılan yerleri kendi değerlerinizle değiştirin, ardından: sudo nginx -t && sudo systemctl reload nginx
+
+# Tanımlı olmayan alan adlarıyla gelen istekler Django'ya ulaşmadan kesilir.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    return 444;
+}
+
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    ssl_reject_handshake on;  # nginx 1.19.4+
+}
+
+# HTTP → HTTPS
+server {
+    listen 80;
+    listen [::]:80;
+    server_name famsecur.com www.famsecur.com;  # <alan adlarınız>
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;  # nginx 1.25.1 öncesinde bu satır yerine: listen 443 ssl http2;
+    server_name famsecur.com www.famsecur.com;  # <alan adlarınız>
+
+    # --- TLS (ör. Let's Encrypt / certbot) ---
+    ssl_certificate     /etc/letsencrypt/live/<alan-adı>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<alan-adı>/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:FamSecurTLS:10m;
+    ssl_session_tickets off;
+
+    root /var/www/famsecur/dist;  # <frontend/dist'in kopyalandığı klasör>
+
+    # --- Content-Security-Policy için JSON-LD hash'i ---
+    # index.html'e build sırasında eklenen satır içi JSON-LD betiğinin hash'i. Fiyatlar (frontend/src/site.js,
+    # PLANS) ya da VITE_SITE_URL değişince değişir: her build'den sonra frontend/dist/csp-script-hash.txt
+    # dosyasındaki değeri (tırnaklarıyla birlikte) buraya yazın ve nginx'i yeniden yükleyin. Bütün sayfalar
+    # aynı JSON-LD'yi kullandığı için tek hash yeterlidir; "npm run build" bunu her sayfada doğrular.
+    #
+    # Elle yazmak yerine dağıtım betiğinde üretip dahil etmek için bu satırı silip şunu kullanın:
+    #   include /etc/nginx/snippets/famsecur-csp-hash.conf;
+    # ve her build'den sonra:
+    #   printf 'set $famsecur_csp_script_hash "%s";\n' "$(cat frontend/dist/csp-script-hash.txt)" \
+    #     | sudo tee /etc/nginx/snippets/famsecur-csp-hash.conf
+    # ör. set $famsecur_csp_script_hash "'sha256-zoXsiiwbMiT6LLVca39Vhs5xFtCY5vxYgXY/79Dix0k='";
+    set $famsecur_csp_script_hash "<frontend/dist/csp-script-hash.txt içeriği>";
+
+    # Ayrı bir API alan adı kullanıyorsanız (frontend/.env içinde VITE_API_URL=https://api.famsecur.com/api)
+    # adresini buraya yazın, ör. "https://api.famsecur.com". Aynı alan adında /api/ kullanılıyorsa boş kalır.
+    set $famsecur_api_origin "";
+
+    # --- Güvenlik başlıkları (statik sayfalar: herkese açık sayfalar, /panel, /yonetim, 404) ---
+    # "always": 404 gibi hata yanıtlarında da gönderilir.
+    #
+    # DİKKAT: nginx, add_header'ları üst düzeyden ancak bulunduğu location'da hiç add_header yoksa devralır.
+    # Aşağıdaki statik konumlara add_header eklerseniz (ör. Cache-Control) bu bloğun tamamını oraya kopyalayın.
+    # /api/ ve /django-admin/ bunları bilerek devralmaz (aşağıdaki açıklamaya bakın).
+    #
+    # HSTS süresini DJANGO_SECURE_HSTS_SECONDS ile aynı tutun; site HTTPS'te sorunsuz çalışınca kademeli artırın
+    # (86400, sonra 31536000). preload ancak en az 1 yıllık HSTS ile ve bilinçli olarak eklenmelidir.
+    add_header Strict-Transport-Security "max-age=3600; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header X-Frame-Options "DENY" always;
+    # script-src: uygulama paketi (/assets/*.js, 'self') ve JSON-LD hash'i. Satır içi JavaScript yoktur.
+    #   (JSON-LD bir veri bloğudur, tarayıcı çalıştırmaz; HTML standardına göre CSP denetimine de girmez.
+    #   Hash, politikanın sayfadaki her satır içi betiği açıkça listelemesi için eklenir; eskirse site bozulmaz.)
+    # style-src: yalnızca 'self'. Stiller /assets/*.css dosyasındadır, prerender edilen HTML'de style="..."
+    #   özniteliği ya da <style> etiketi yoktur. Paneldeki çubuk grafiklerin genişliği React tarafından
+    #   JavaScript ile (element.style) verilir; bu CSP'ye takılmaz. Bu yüzden 'unsafe-inline' gerekmez.
+    # font-src 'self': fontlar paketle gelir (@fontsource) ve build'de data: URI olarak gömülmez, /assets/'e ayrı
+    #   dosya olarak çıkar (vite.config.js, assetsInlineLimit).
+    # img-src data: Vite 4 KB'tan küçük görselleri data: URI olarak gömebildiği için (şu an gömülen görsel yok).
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' $famsecur_csp_script_hash; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' $famsecur_api_origin; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+
+    # --- Django: API ve yönetim paneli ---
+    # Django bu yanıtlarda kendi güvenlik başlıklarını gönderir: Strict-Transport-Security (SECURE_HSTS_SECONDS),
+    # X-Content-Type-Options, Referrer-Policy ve Cross-Origin-Opener-Policy (SecurityMiddleware), X-Frame-Options
+    # (XFrameOptionsMiddleware). Yukarıdakiler burada da eklenseydi bu başlıklar iki kez, kimi zaman farklı
+    # değerlerle giderdi; uygulamanın CSP'si de /django-admin/ ve /api/docs/ (Swagger) sayfalarını bozardı.
+    # Bu yüzden bu konumlar yalnızca Django'nun göndermediği başlığı ekler; bu da üst düzeydekilerin
+    # devralınmasını keser.
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        # İstemcinin gönderdiği X-Forwarded-For ezilir; Django (DJANGO_NUM_PROXIES=1) yalnızca bu adrese güvenir.
+        # $proxy_add_x_forwarded_for KULLANMAYIN: istemcinin yazdığı adresi korur ve hız sınırı atlatılır.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    }
+
+    location /django-admin/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    }
+
+    # Django yönetim paneli ve API belgesinin (Swagger/ReDoc) statik dosyaları: python manage.py collectstatic
+    location /static/ {
+        alias /srv/famsecur/backend/staticfiles/;  # <STATIC_ROOT>
+    }
+
+    # --- Arayüz (mevcut yönlendirme kuralları, değişmeden) ---
+    location ~ ^/(panel|yonetim)(/|$) { try_files /spa.html =404; }
+    location / { try_files $uri $uri/index.html =404; }
+    error_page 404 /404.html;
+}

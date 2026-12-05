@@ -1,5 +1,6 @@
 """Üretim (DEBUG kapalı) davranışı: API belgesinin erişimi, belgede demo şifresi olmaması,
-demo verisi komutlarının korunması, gizli anahtarların ve JWT imza anahtarının doğrulanması.
+demo verisi komutlarının korunması, gizli anahtarların ve JWT imza anahtarının doğrulanması, örnek nginx
+ayarındaki güvenlik başlıkları.
 
 Ayarlar modül yüklenirken ortam değişkenlerinden hesaplandığı için ortam değişkenine bağlı
 kısımlar (DEBUG'a göre açıklama, FAMSECUR_API_DOCS'un varsayılanı ve doğrulaması) ayrı bir süreçte
@@ -9,6 +10,7 @@ URL'leri yeniden yüklemeye gerek yoktur; override_settings yeterlidir.
 
 import io
 import os
+import re
 import subprocess
 import sys
 from unittest import mock
@@ -336,3 +338,68 @@ class JwtSigningKeyTests(APITestCase):
         self.assertEqual(verify(), "gecerli")
         self.assertEqual(verify(DJANGO_SECRET_KEY="tamamen-baska-ve-yeni-bir-django-gizli-anahtari-0123456789"), "gecerli")
         self.assertEqual(verify(DJANGO_JWT_SIGNING_KEY="yeni-ve-yeterince-uzun-bir-jwt-imza-anahtari-0123456789"), "gecersiz")
+
+
+NGINX_EXAMPLE = BACKEND_DIR.parent / "deploy" / "nginx.conf.example"
+SECURITY_HEADERS = ("Strict-Transport-Security", "X-Content-Type-Options", "Referrer-Policy", "Permissions-Policy",
+                    "X-Frame-Options", "Content-Security-Policy")
+
+
+class NginxExampleTests(SimpleTestCase):
+    """deploy/nginx.conf.example: ters vekil başlıkları, güvenlik başlıkları ve CSP (yorumlar hariç)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        lines = NGINX_EXAMPLE.read_text(encoding="utf-8").splitlines()
+        cls.conf = "\n".join(line.split("#", 1)[0].rstrip() for line in lines)
+        main = cls.conf[cls.conf.index("ssl_certificate "):]
+        cls.server_level = re.sub(r"\n    location [^\n]*\{.*?\n    \}", "", main, flags=re.S)
+
+    def location(self, prefix):
+        match = re.search(rf"\n    location {re.escape(prefix)} \{{(.*?)\n    \}}", self.conf, re.S)
+        self.assertIsNotNone(match, prefix)
+        return match.group(1)
+
+    def test_django_locations_forward_host_proto_and_overwrite_forwarded_for(self):
+        self.assertNotIn("$proxy_add_x_forwarded_for", self.conf)
+        for prefix in ("/api/", "/django-admin/"):
+            block = self.location(prefix)
+            self.assertIn("proxy_pass http://127.0.0.1:8000;", block)
+            self.assertIn("proxy_set_header Host $host;", block)
+            self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", block)
+            self.assertIn("proxy_set_header X-Forwarded-Proto $scheme;", block)
+            # Kendi add_header'ı olduğu için sunucu düzeyindeki başlıkları devralmaz; Django'nunkiler iki kez gitmez.
+            self.assertIn('add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;', block)
+            self.assertNotIn("Content-Security-Policy", block)
+            self.assertNotIn("X-Frame-Options", block)
+
+    def test_static_pages_get_all_security_headers(self):
+        for header in SECURITY_HEADERS:
+            self.assertRegex(self.server_level, rf'add_header {header} "[^"]+" always;')
+        self.assertIn('add_header X-Frame-Options "DENY" always;', self.server_level)
+        self.assertIn('add_header X-Content-Type-Options "nosniff" always;', self.server_level)
+        self.assertIn('add_header Referrer-Policy "strict-origin-when-cross-origin" always;', self.server_level)
+
+    def test_content_security_policy(self):
+        csp = re.search(r'add_header Content-Security-Policy "([^"]+)" always;', self.server_level).group(1)
+        directives = {part.split()[0]: part.split()[1:] for part in csp.split(";") if part.strip()}
+        self.assertEqual(directives["default-src"], ["'self'"])
+        self.assertEqual(directives["script-src"], ["'self'", "$famsecur_csp_script_hash"])
+        self.assertEqual(directives["style-src"], ["'self'"])
+        self.assertEqual(directives["img-src"], ["'self'", "data:"])
+        self.assertEqual(directives["font-src"], ["'self'"])
+        self.assertEqual(directives["connect-src"], ["'self'", "$famsecur_api_origin"])
+        for name, value in (("frame-ancestors", "'none'"), ("base-uri", "'self'"), ("form-action", "'self'"),
+                            ("object-src", "'none'")):
+            self.assertEqual(directives[name], [value])
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertNotIn("unsafe-eval", csp)
+        self.assertIn("set $famsecur_csp_script_hash ", self.conf)
+
+    def test_https_redirect_and_existing_routing_rules(self):
+        self.assertIn("return 301 https://$host$request_uri;", self.conf)
+        self.assertIn("ssl_certificate ", self.conf)
+        self.assertIn("location ~ ^/(panel|yonetim)(/|$) { try_files /spa.html =404; }", self.conf)
+        self.assertIn("location / { try_files $uri $uri/index.html =404; }", self.conf)
+        self.assertIn("error_page 404 /404.html;", self.conf)
