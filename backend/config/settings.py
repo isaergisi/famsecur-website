@@ -109,6 +109,23 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# Hız sınırında istemcinin kimliği (IP adresi) için önünde kaç ters vekil (nginx, Caddy) olduğu.
+# Tanımsız bırakılırsa DRF istemcinin gönderdiği X-Forwarded-For başlığını olduğu gibi kimlik sayar ve
+# her istekte farklı bir değer gönderen sınırı tamamen atlatır.
+#   0 (varsayılan) → X-Forwarded-For yok sayılır, bağlantının adresi (REMOTE_ADDR) kullanılır
+#   1              → tek bir ters vekil arkasında; vekil X-Forwarded-For'u $remote_addr ile ezmelidir
+#                    (bkz. README, "Hız sınırları")
+_num_proxies_env = os.environ.get("DJANGO_NUM_PROXIES", "").strip() or "0"
+try:
+    _num_proxies = int(_num_proxies_env)
+except ValueError:
+    _num_proxies = -1
+if _num_proxies < 0:
+    raise ImproperlyConfigured(
+        f"DJANGO_NUM_PROXIES ortam değişkeni geçersiz: {_num_proxies_env!r}. "
+        "Önünüzdeki ters vekil sayısını 0 veya pozitif bir tam sayı olarak verin (nginx arkasında 1)."
+    )
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "rest_framework_simplejwt.authentication.JWTAuthentication",
@@ -121,6 +138,7 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    "NUM_PROXIES": _num_proxies,
     "DEFAULT_THROTTLE_RATES": {
         "public_analyze": "30/minute",
         "contact": "5/hour",

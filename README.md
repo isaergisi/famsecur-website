@@ -213,6 +213,23 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
+Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağını
+`DJANGO_NUM_PROXIES` ortam değişkeni belirler (DRF'nin `NUM_PROXIES` ayarı):
+
+- **`0` (varsayılan):** `X-Forwarded-For` başlığı yok sayılır, bağlantının
+  adresi (`REMOTE_ADDR`) kullanılır. Django doğrudan internete açıksa ya da
+  `runserver` ile geliştirme yapıyorsanız böyle kalmalıdır. Aksi hâlde
+  saldırgan her istekte farklı bir `X-Forwarded-For` göndererek sınırları
+  tamamen atlatır.
+- **`1`:** Django tek bir ters vekilin (nginx, Caddy) arkasındadır; başlıktaki
+  son adres istemci sayılır. Bu durumda vekil, istemcinin gönderdiği başlığı
+  **ezmelidir**: nginx'te `proxy_set_header X-Forwarded-For $remote_addr;`
+  (`$proxy_add_x_forwarded_for` değil). Yoksa istemci başlığa istediği adresi
+  yazar.
+
+Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
+hatasıyla açılmaz.
+
 ### Uç noktalar
 
 "Giriş" yazan uç noktalar oturum açmış her hesap için çalışır ve yalnızca o hesabın ailesine ait veriyi
@@ -568,6 +585,7 @@ hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
 | `FAMSECUR_API_DOCS` | (yok) | API belgesi kime açık: `public`, `admin` (yalnızca yönetici) veya `off`. Tanımsızken `DEBUG` açıksa herkese açık, kapalıysa kapalı |
 | `DJANGO_SECURE_PROXY_SSL_HEADER` | `0` | nginx/Caddy gibi bir ters vekil HTTPS'i sonlandırıp `X-Forwarded-Proto` gönderiyorsa `1` |
+| `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
 
 `DEBUG` kapalıyken ayrıca `SECURE_HSTS_INCLUDE_SUBDOMAINS`,
 `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_CONTENT_TYPE_NOSNIFF`

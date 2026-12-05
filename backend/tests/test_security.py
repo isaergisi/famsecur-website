@@ -9,6 +9,7 @@ from unittest import mock
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
@@ -270,3 +271,51 @@ class DeploySettingsTests(BaseAPITest):
             result.stdout.splitlines()[-1],
             "True 31536000 True True True True ('HTTP_X_FORWARDED_PROTO', 'https') ['https://famsecur.example'] True",
         )
+
+
+PRINT_NUM_PROXIES = "from django.conf import settings; print(settings.REST_FRAMEWORK['NUM_PROXIES'])"
+
+
+class ForwardedForThrottleTests(BaseAPITest):
+    """Hız sınırı istemcinin gönderdiği X-Forwarded-For başlığıyla atlatılamamalı."""
+
+    def login_from(self, forwarded_for):
+        return self.client.post(
+            "/api/auth/login/", {"email": "yok@example.com", "password": "Yanlis.123"},
+            format="json", HTTP_X_FORWARDED_FOR=forwarded_for,
+        )
+
+    def test_spoofed_forwarded_for_does_not_bypass_login_limit(self):
+        self.assertEqual(settings.REST_FRAMEWORK["NUM_PROXIES"], 0)
+        cache.clear()  # hız sınırı sayaçları önbellekte tutulur
+        codes = [self.login_from(f"203.0.113.{i}").status_code for i in range(21)]  # auth: 20/dk
+        self.assertIn(status.HTTP_429_TOO_MANY_REQUESTS, codes)
+        self.assertEqual(codes[-1], status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertNotIn(status.HTTP_429_TOO_MANY_REQUESTS, codes[:20])
+
+    def test_behind_one_proxy_only_the_address_it_appends_counts(self):
+        cache.clear()
+        with override_settings(REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 1}), \
+                mock.patch.object(ScopedRateThrottle, "THROTTLE_RATES", {"auth": "2/minute"}):
+            self.assertEqual(self.login_from("198.51.100.7").status_code, status.HTTP_401_UNAUTHORIZED)
+            # İstemcinin başa eklediği sahte adres yok sayılır; vekilin eklediği son adres kimliktir.
+            self.assertEqual(self.login_from("1.2.3.4, 198.51.100.7").status_code, status.HTTP_401_UNAUTHORIZED)
+            self.assertEqual(self.login_from("5.6.7.8, 198.51.100.7").status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+            # Vekilin arkasındaki başka bir istemcinin sınırı ayrıdır.
+            self.assertEqual(self.login_from("198.51.100.8").status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def num_proxies(self, value):
+        return run_manage("shell", "-c", PRINT_NUM_PROXIES, DJANGO_NUM_PROXIES=value)
+
+    def test_num_proxies_comes_from_environment(self):
+        for value, expected in (("1", "1"), (" 2 ", "2"), ("", "0")):
+            result = self.num_proxies(value)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], expected)
+
+    def test_invalid_num_proxies_stops_startup(self):
+        for value in ("-1", "iki", "1.5"):
+            result = self.num_proxies(value)
+            self.assertNotEqual(result.returncode, 0, value)
+            self.assertIn("ImproperlyConfigured", result.stderr)
+            self.assertIn("DJANGO_NUM_PROXIES", result.stderr)
