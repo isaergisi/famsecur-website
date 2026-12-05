@@ -10,7 +10,8 @@ Desteklenen adresler:
 Çekme başarısız olursa eski liste olduğu gibi korunur, hata kaynağa yazılır.
 
 Sunucu tarafı istek sahteciliğine (SSRF) karşı her indirme (bkz. check_source_url):
-- yalnızca https ve varsayılan bağlantı noktasıyla (443) yapılır,
+- yalnızca https ve varsayılan bağlantı noktasıyla (443) yapılır; adreste kullanıcı bilgisi ve sunucu
+  kısmında %, \\, @ olamaz, bağlantı denetlenen sunucu adıyla kurulur,
 - yalnızca izin listesindeki sunuculara gider (varsayılan kaynaklar, USOM, UT1, resmî kumar sicili ve
   FAMSECUR_SOURCE_EXTRA_HOSTS ile eklenenler),
 - sunucunun adı bağlanmadan önce çözülür; adreslerden biri bile iç ağ, loopback, link-local, multicast,
@@ -131,6 +132,13 @@ def check_source_url(url: str, resolve: bool = True) -> None:
     parsed = urlparse(url)
     if parsed.scheme.lower() != "https":
         raise UnsafeSourceURL("Kaynak adresi https:// ile başlamalıdır; listeler yalnızca şifreli bağlantıyla indirilir.")
+    # urlparse ile urllib sunucu adını farklı ayrıştırabilir: "https://evil.example%2f@izinli/" adresinde denetim
+    # izinli adı görür, urllib ise "evil.example/@izinli" adına bağlanmaya çalışır (FS-011). Kullanıcı bilgisi
+    # ve sunucu kısmında %, \ ya da @ olan adres reddedilir; liste adreslerinde bunlara gerek yoktur.
+    if parsed.username is not None or parsed.password is not None or any(c in parsed.netloc for c in "%\\@"):
+        raise UnsafeSourceURL(
+            "Kaynak adresinde kullanıcı adı ya da şifre olamaz; sunucu adında %, \\ veya @ karakteri kullanılamaz."
+        )
     try:
         port = parsed.port
     except ValueError:
@@ -163,6 +171,10 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     (DNS rebinding) iç adrese yönlendirilemez. TLS sertifikası ve SNI yine sunucu adına göre doğrulanır."""
 
     def connect(self):
+        # Son savunma: bağlanılacak ad (vekil varsa tünelin hedefi) izin listesinde olmalı.
+        target = (self._tunnel_host or self.host or "").lower()
+        if target not in allowed_source_hosts():
+            raise UnsafeSourceURL(f"Kaynak sunucusu ({target or 'boş'}) izin verilen sunucular arasında değil.")
         if self._tunnel_host:
             # HTTPS_PROXY tanımlıysa bağlantı vekile gider ve hedefin adını vekil çözer; adres burada
             # denetlenir ama vekilin bağlandığı adrese sabitlenemez (README, "Üretim notları").
@@ -221,6 +233,8 @@ def _download(url: str, timeout: int) -> bytes:
     # Bağlanmadan hemen önce denetlenir; bağlantı kurulurken ve her yönlendirmede denetim yinelenir.
     check_source_url(url)
     request = Request(url, headers={"User-Agent": "FamSecur/1.0", "Accept": "*/*"})
+    # Bağlantı urllib'in kendi ayrıştırdığı ad (Request.host) ile değil, denetlenen adla kurulur (FS-011).
+    request.host = urlparse(url).hostname
     with _open(request, timeout) as response:
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:

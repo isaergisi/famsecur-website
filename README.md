@@ -751,6 +751,10 @@ iç ağa ya da bulut meta veri servisine (`169.254.169.254`) istek atmaması iç
 (SSRF) her indirmede:
 
 - yalnızca `https://` ve varsayılan bağlantı noktası (443) kabul edilir,
+- adreste kullanıcı adı ya da şifre olamaz, sunucu kısmında `%`, `\` ve `@`
+  geçemez (ör. `https://evil.example%2f@izinli/`: denetim izinli adı görür ama
+  urllib başka bir ada bağlanmaya çalışırdı); bağlantı urllib'in ayrıştırdığı
+  adla değil, denetlenen sunucu adıyla kurulur,
 - sunucu izin listesinde olmalıdır: yukarıdaki sekiz kaynağın sunucuları
   (`raw.githubusercontent.com`, USOM, UT1, `hazard.mf.gov.pl`) kendiliğinden
   izinlidir; başka bir liste sunucusu `FAMSECUR_SOURCE_EXTRA_HOSTS` ortam

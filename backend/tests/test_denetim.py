@@ -645,3 +645,78 @@ class Ut1ArchiveMemberLimitTests(BaseAPITest):
         source.refresh_from_db()
         self.assertEqual(source.domains, "eski.com")
         self.assertIn("beklenenden fazla dosya", source.last_fetch_error)
+
+
+SSRF_ALLOWED = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt"
+CONFUSING_URLS = (
+    "https://evil.example%2f@raw.githubusercontent.com/liste.txt",
+    "https://evil.example\\@raw.githubusercontent.com/liste.txt",
+    "https://kullanici@raw.githubusercontent.com/liste.txt",
+    "https://kullanici:sifre@raw.githubusercontent.com/liste.txt",
+    "https://raw.githubusercontent.com%2f@evil.example/liste.txt",
+)
+
+
+class SourceUrlParsingTests(BaseAPITest):
+    """FS-011: denetlenen sunucu adı ile bağlanılan ad aynı olmalı; kullanıcı bilgisi ve netloc'ta %, \\, @ reddedilir."""
+
+    def test_parser_differential_exists_for_these_urls(self):
+        # Sorunun kaynağı: urlparse izinli adı görür, urllib başka bir "host"a bağlanmaya çalışır.
+        from urllib.parse import urlparse
+        from urllib.request import Request
+
+        url = CONFUSING_URLS[0]
+        self.assertEqual(urlparse(url).hostname, "raw.githubusercontent.com")
+        self.assertEqual(Request(url).host, "evil.example/@raw.githubusercontent.com")
+
+    def test_confusing_urls_are_rejected(self):
+        from shield import fetchers
+
+        for url in CONFUSING_URLS:
+            with self.subTest(url=url), self.assertRaisesRegex(fetchers.UnsafeSourceURL, "kullanıcı adı|karakter"):
+                fetchers.check_source_url(url, resolve=False)
+
+    def test_allowed_url_still_passes(self):
+        from shield import fetchers
+
+        fetchers.check_source_url(SSRF_ALLOWED, resolve=False)
+        fetchers.check_source_url(SSRF_ALLOWED.replace("https://raw.githubusercontent.com", "HTTPS://RAW.GITHUBUSERCONTENT.COM:443"),
+                                  resolve=False)
+
+    def test_serializer_and_fetcher_use_the_same_check(self):
+        from shield import fetchers
+        from accounts.models import User
+
+        User.objects.create_user("admin@example.com", "Guclu.Sifre123", role=User.Role.ADMIN)
+        self.login_as("admin@example.com")
+        for url in CONFUSING_URLS[:2]:
+            response = self.client.post("/api/threat-sources/", {"name": f"Kaynak {url[-30:]}", "category": "gambling",
+                                                                 "source_url": url}, format="json")
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn("source_url", response.data["errors"])
+        # İndirme yolu da aynı denetimi yapar; ağa çıkmadan reddeder.
+        with mock.patch.object(fetchers.socket, "create_connection", side_effect=AssertionError("ağa çıkıldı")):
+            for url in CONFUSING_URLS:
+                with self.subTest(url=url), self.assertRaises(fetchers.UnsafeSourceURL):
+                    fetchers._download(url, timeout=1)
+
+    def test_connection_host_is_the_checked_hostname(self):
+        from shield import fetchers
+
+        seen = []
+
+        def fake_connect(self):
+            seen.append(self.host)
+            raise OSError("ağ yok")
+
+        import os
+
+        no_proxy = {key: "" for key in os.environ if key.lower() in ("https_proxy", "http_proxy", "all_proxy")}
+        with mock.patch.dict(os.environ, no_proxy), \
+                mock.patch.object(fetchers._PinnedHTTPSConnection, "connect", fake_connect), self.assertRaises(Exception):
+            fetchers._download(SSRF_ALLOWED, timeout=1)
+        self.assertEqual(seen, ["raw.githubusercontent.com"])
+        # Son savunma: bağlantı sınıfı izin listesinde olmayan bir ada bağlanmaz.
+        with mock.patch.object(fetchers.socket, "getaddrinfo", side_effect=AssertionError("ad çözüldü")), \
+                self.assertRaises(fetchers.UnsafeSourceURL):
+            fetchers._PinnedHTTPSConnection("evil.example/@raw.githubusercontent.com").connect()
