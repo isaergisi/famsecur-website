@@ -1,0 +1,215 @@
+# FamSecur CI: testler, build ve güvenlik taramaları. Ayrıntılar: README, "CI ve güvenlik taramaları".
+#
+# Üçüncü taraf action'lar tam commit SHA'sına sabitlenmiştir (etiketler sonradan başka bir commit'e
+# taşınabilir); yanlarındaki sürüm yorumunu Dependabot SHA ile birlikte günceller.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Aynı daldaki/PR'daki eski çalışma, yeni commit gelince iptal edilir.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: backend-test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    services:
+      redis:
+        # Etiket (7.4.12-alpine = bugünkü 7-alpine) ve çok mimarili imaj dizininin digest'i: etiket sonradan başka
+        # bir imaja taşınsa da aynı imaj çekilir. Dependabot servis imajlarını güncellemez; yeni sürümde digest'i
+        # "docker buildx imagetools inspect redis:7-alpine" çıktısından elle güncelleyin.
+        image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Yalnızca bu işte: tests.test_cache'teki Redis entegrasyon testi çalışır (yoksa atlanır).
+      # Diğer testler REDIS_URL verilse de bellek içi önbellek kullanır (config/settings.py).
+      REDIS_URL: redis://localhost:6379/0
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Bağımlılıkları kur (kilit dosyası, özet doğrulamalı)
+        run: pip install --require-hashes -r requirements.txt
+      - name: Testler
+        run: python manage.py test tests
+      - name: Eksik migration kontrolü
+        env:
+          DJANGO_DEBUG: "1"
+        run: python manage.py makemigrations --check --dry-run
+      - name: check --deploy (üretim ayarları)
+        env:
+          DJANGO_DEBUG: "0"
+          DJANGO_ALLOWED_HOSTS: famsecur.com
+        # Anahtarlar her çalışmada iş içinde üretilir; repoya ya da loglara yazılmaz.
+        run: |
+          DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+          DJANGO_JWT_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
+          export DJANGO_SECRET_KEY DJANGO_JWT_SIGNING_KEY
+          python manage.py check --deploy --fail-level WARNING
+
+  backend-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: pip-audit kur
+        run: pip install pip-audit==2.10.1
+      # Kilit dosyasındaki sabit sürümler olduğu gibi taranır (çözümleme yok); aralıkların en yeni
+      # sürümlerini değil, gerçekte kurulacak sürümleri denetler.
+      - name: Bilinen açıkları denetle (bulgu varsa iş kırmızı)
+        run: pip-audit --require-hashes --disable-pip -r backend/requirements.txt
+
+  frontend:
+    name: frontend (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22"]
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/check-csp-hash.mjs
+      - run: npm audit --audit-level=high
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # gitleaks_8.30.1_linux_x64.tar.gz için resmî gitleaks_8.30.1_checksums.txt'teki değer.
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tüm geçmiş taranır
+          persist-credentials: false
+      # gitleaks-action yerine sürümü ve özeti sabit ikili dosya: action kendi içinde gitleaks'in
+      # (sabitlenmemiş) son sürümünü indirir ve PR'larda yalnızca PR commit'lerini tarar; burada sürüm,
+      # checksum ve taranan aralık (tüm geçmiş) açıkça bellidir ve GITHUB_TOKEN gerekmez.
+      - name: gitleaks kur (checksum doğrulamalı)
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" gitleaks
+          ./gitleaks version
+      - name: Gizli bilgi taraması (tüm geçmiş)
+        run: ./gitleaks git . --config .gitleaks.toml --redact --no-banner --exit-code 1
+
+  trivy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy (tablo, bulgu varsa iş kırmızı)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+      - name: Trivy (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: sarif
+          output: trivy.sarif
+          limit-severities-for-sarif: true
+          exit-code: "0"
+      - name: SARIF'i Security sekmesine yükle
+        # Fork'tan gelen PR'larda belirteç yazamaz; yükleme yalnızca bu depodaki dallar için yapılır.
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
+
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    container:
+      image: semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Hesap ve SEMGREP_APP_TOKEN yok: kurallar herkese açık kayıt defterinden indirilir, ölçüm kapalı.
+      - name: Semgrep
+        run: >-
+          semgrep scan
+          --config p/django --config p/python --config p/react --config p/javascript --config p/secrets
+          --error --metrics=off
+          --sarif-output=semgrep.sarif
+      - name: SARIF'i Security sekmesine yükle
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep

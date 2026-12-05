@@ -26,7 +26,8 @@ function seo(siteUrl) {
       return html
         .replace(/<!--seo-head-->[\s\S]*?<!--\/seo-head-->/, `<!--seo-head-->\n    ${headHtml(PAGES["/"], "/", siteUrl)}\n    <!--/seo-head-->`)
         // Fonksiyonla değiştirilir: metindeki "$&", "$'" gibi diziler özel anlam taşımasın, hash'lenen metin aynen yazılsın.
-        .replace("<!--json-ld-->", () => `<script type="application/ld+json">${ldScript}</script>`);
+        // ldScript depodaki sabit verilerden üretilen JSON-LD'dir; CSP hash'i de bu metinden hesaplanır.
+        .replace("<!--json-ld-->", () => `<script type="application/ld+json">${ldScript}</script>`); // nosemgrep: html-in-template-string
     },
     generateBundle() {
       if (ssrBuild) return;

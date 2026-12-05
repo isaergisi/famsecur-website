@@ -27,7 +27,7 @@ from rest_framework_simplejwt.state import token_backend
 from accounts.models import User
 from content.models import ContactRequest
 
-from .test_security import BACKEND_DIR, run_manage
+from .test_security import BACKEND_DIR, TEST_REDIS_URL, run_manage
 
 DOC_URLS = ("/api/schema/", "/api/docs/", "/api/redoc/")
 DEMO_PASSWORDS = ("Ebeveyn.12345", "Admin.12345")
@@ -35,6 +35,7 @@ PROD_ENV = {
     "DJANGO_DEBUG": "0",
     "DJANGO_SECRET_KEY": "test-icin-sahte-ama-yeterince-uzun-bir-anahtar-0123456789",
     "DJANGO_JWT_SIGNING_KEY": "test-icin-ayri-ve-yeterince-uzun-bir-jwt-imza-anahtari-9876543210",
+    "REDIS_URL": TEST_REDIS_URL,
 }
 PRINT_DOCS_MODE = "from django.conf import settings; print(settings.FAMSECUR_API_DOCS)"
 
@@ -127,7 +128,8 @@ class ApiDocsAccessTests(APITestCase):
     def admin_site_login(self, email):
         """Gerçek /django-admin/ giriş formunu kullanır (force_login değil)."""
         return self.client.post("/django-admin/login/?next=/api/docs/",
-                                {"username": email, "password": "Guclu.Sifre123", "next": "/api/docs/"})
+                                {"username": email, "password": "Guclu.Sifre123", "next": "/api/docs/"},
+                                format="multipart")  # Django admin formu; API istemcisinin varsayılanı JSON
 
     @override_settings(FAMSECUR_API_DOCS="admin")
     def test_admin_mode_with_real_django_admin_login(self):
@@ -194,7 +196,8 @@ class SeedCommandTests(APITestCase):
 
 
 # "manage.py test" alt süreçlere DJANGO_DEBUG=1 geçirir; ayar doğrulaması bu değişkenler olmadan denenir.
-KEY_ENV = ("DJANGO_DEBUG", "DJANGO_SECRET_KEY", "DJANGO_JWT_SIGNING_KEY", "DATABASE_URL")
+KEY_ENV = ("DJANGO_DEBUG", "DJANGO_SECRET_KEY", "DJANGO_JWT_SIGNING_KEY", "DATABASE_URL", "REDIS_URL",
+           "FAMSECUR_ALLOW_LOCAL_CACHE")
 GOOD_SECRET = PROD_ENV["DJANGO_SECRET_KEY"]
 GOOD_JWT = PROD_ENV["DJANGO_JWT_SIGNING_KEY"]
 
@@ -227,7 +230,8 @@ class SecretKeySettingsTests(SimpleTestCase):
         self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde")
         self.assert_refused("DJANGO_SECRET_KEY ortam değişkeni üretimde", DJANGO_DEBUG="true")
         self.assertEqual(
-            self.assert_starts("print(s.DEBUG)", DJANGO_SECRET_KEY=GOOD_SECRET, DJANGO_JWT_SIGNING_KEY=GOOD_JWT),
+            self.assert_starts("print(s.DEBUG)", DJANGO_SECRET_KEY=GOOD_SECRET, DJANGO_JWT_SIGNING_KEY=GOOD_JWT,
+                               REDIS_URL=TEST_REDIS_URL),
             "False",
         )
 
@@ -260,7 +264,8 @@ class SecretKeySettingsTests(SimpleTestCase):
 
     def test_valid_production_keys_are_used(self):
         code = "print(s.DEBUG, s.SECRET_KEY == 's' * 50, s.SIMPLE_JWT['SIGNING_KEY'] == 'j' * 50)"
-        result = self.assert_starts(code, DJANGO_DEBUG="0", DJANGO_SECRET_KEY="s" * 50, DJANGO_JWT_SIGNING_KEY="j" * 50)
+        result = self.assert_starts(code, DJANGO_DEBUG="0", DJANGO_SECRET_KEY="s" * 50, DJANGO_JWT_SIGNING_KEY="j" * 50,
+                                    REDIS_URL=TEST_REDIS_URL)
         self.assertEqual(result, "False True True")
 
     def test_only_manage_py_test_turns_debug_on_by_default(self):
@@ -363,7 +368,8 @@ class NginxExampleTests(SimpleTestCase):
 
     def test_django_locations_forward_host_proto_and_overwrite_forwarded_for(self):
         self.assertNotIn("$proxy_add_x_forwarded_for", self.conf)
-        for prefix in ("/api/", "/django-admin/"):
+        for prefix in ("/api/", "/api/auth/", "= /api/analyze/", "= /api/contact-requests/", "/api/threat-sources/",
+                       "/django-admin/"):
             block = self.location(prefix)
             self.assertIn("proxy_pass http://127.0.0.1:8000;", block)
             self.assertIn("proxy_set_header Host $host;", block)
@@ -396,6 +402,20 @@ class NginxExampleTests(SimpleTestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
         self.assertIn("set $famsecur_csp_script_hash ", self.conf)
+
+    def test_rate_limits_and_body_size(self):
+        # Sertleştirme 7.4: Redis düşükken de çalışan vekil düzeyinde sınır ve küçük gövde sınırı.
+        for zone in ("famsecur_auth", "famsecur_analyze", "famsecur_contact"):
+            self.assertRegex(self.conf, rf"limit_req_zone \$\S+ zone={zone}:10m rate=\d+r/m;")
+        self.assertIn("limit_req_status 429;", self.conf)
+        self.assertIn("limit_req zone=famsecur_auth ", self.location("/api/auth/"))
+        self.assertIn("limit_req zone=famsecur_analyze ", self.location("= /api/analyze/"))
+        self.assertIn("limit_req zone=famsecur_contact ", self.location("= /api/contact-requests/"))
+        self.assertIn("POST    $binary_remote_addr;", self.conf)  # iletişim formunda yalnızca gönderme
+        self.assertIn("client_max_body_size 64k;", self.server_level)
+        self.assertIn("client_max_body_size 16m;", self.location("/api/threat-sources/"))
+        for prefix in ("/api/", "/api/auth/", "/django-admin/"):
+            self.assertNotIn("client_max_body_size", self.location(prefix))
 
     def test_https_redirect_and_existing_routing_rules(self):
         self.assertIn("return 301 https://$host$request_uri;", self.conf)

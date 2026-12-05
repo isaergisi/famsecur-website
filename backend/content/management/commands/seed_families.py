@@ -93,7 +93,7 @@ class Command(DemoDataCommand):
             )
             if not created:
                 continue
-            user.set_password(PASSWORD)
+            user.set_password(PASSWORD)  # nosemgrep: unvalidated-password (örnek aile şifresi, üretimde --force gerekir)
             user.save()
             family = Family.create_with_defaults(owner=user, name=f"{last_name} Ailesi")
             created_devices = [

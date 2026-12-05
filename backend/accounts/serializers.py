@@ -9,6 +9,7 @@ from shield.models import ConsentRecord, Family
 LEGAL_VERSION = "2026-11-20"
 
 from .models import User
+from .tokens import VersionedRefreshToken
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -110,6 +111,7 @@ class ChangePasswordSerializer(serializers.Serializer):
 
 
 class LoginSerializer(TokenObtainPairSerializer):
+    token_class = VersionedRefreshToken
     default_error_messages = {
         "no_active_account": "E-posta veya şifre hatalı ya da hesap devre dışı.",
     }
@@ -176,9 +178,13 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         password = validated_data.pop("password", None)
+        if instance.is_active and validated_data.get("is_active") is False:
+            # Pasifleştirilen hesabın anahtarları, hesap sonradan yeniden açılsa da geçerli olmaz.
+            instance.revoke_tokens()
         for key, value in validated_data.items():
             setattr(instance, key, value)
         if password:
-            instance.set_password(password)
+            # validate() şifreyi password_validation.validate_password ile zaten denetledi.
+            instance.set_password(password)  # nosemgrep: unvalidated-password
         instance.save()
         return instance

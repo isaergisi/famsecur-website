@@ -10,7 +10,8 @@ Desteklenen adresler:
 Çekme başarısız olursa eski liste olduğu gibi korunur, hata kaynağa yazılır.
 
 Sunucu tarafı istek sahteciliğine (SSRF) karşı her indirme (bkz. check_source_url):
-- yalnızca https ve varsayılan bağlantı noktasıyla (443) yapılır,
+- yalnızca https ve varsayılan bağlantı noktasıyla (443) yapılır; adreste kullanıcı bilgisi ve sunucu
+  kısmında %, \\, @ olamaz, bağlantı denetlenen sunucu adıyla kurulur,
 - yalnızca izin listesindeki sunuculara gider (varsayılan kaynaklar, USOM, UT1, resmî kumar sicili ve
   FAMSECUR_SOURCE_EXTRA_HOSTS ile eklenenler),
 - sunucunun adı bağlanmadan önce çözülür; adreslerden biri bile iç ağ, loopback, link-local, multicast,
@@ -54,6 +55,9 @@ from .default_sources import ADULT_SOURCES, GAMBLING_SOURCES
 USOM_API = "https://siberguvenlik.gov.tr/api/address/index"
 USOM_HOSTS = {"usom.gov.tr", "www.usom.gov.tr", "siberguvenlik.gov.tr", "www.siberguvenlik.gov.tr"}
 USOM_CODES = {"phishing": {"PH", "BP"}, "malware": {"MD", "MU", "MC"}}
+# Sunucunun bildirdiği sayfa sayısı bu sınırı aşarsa güncelleme durur (sayfa başına 9999 kayıt istenir; 30 günlük
+# kayıtlar birkaç sayfadır). Bozuk ya da ele geçirilmiş bir yanıt sınırsız istek döngüsüne sokamasın.
+USOM_MAX_PAGES = 200
 DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 # UT1 (Toulouse Capitole Üniversitesi) kara listeleri: kategori başına tar.gz, içinde "<kategori>/domains".
 # UT1'in yetişkin arşivi milyonlarca kayıt içerdiği için burada alınmaz (bellekte tek başına gigabaytlarca yer tutar). Yetişkin içerik
@@ -131,6 +135,13 @@ def check_source_url(url: str, resolve: bool = True) -> None:
     parsed = urlparse(url)
     if parsed.scheme.lower() != "https":
         raise UnsafeSourceURL("Kaynak adresi https:// ile başlamalıdır; listeler yalnızca şifreli bağlantıyla indirilir.")
+    # urlparse ile urllib sunucu adını farklı ayrıştırabilir: "https://evil.example%2f@izinli/" adresinde denetim
+    # izinli adı görür, urllib ise "evil.example/@izinli" adına bağlanmaya çalışır (FS-011). Kullanıcı bilgisi
+    # ve sunucu kısmında %, \ ya da @ olan adres reddedilir; liste adreslerinde bunlara gerek yoktur.
+    if parsed.username is not None or parsed.password is not None or any(c in parsed.netloc for c in "%\\@"):
+        raise UnsafeSourceURL(
+            "Kaynak adresinde kullanıcı adı ya da şifre olamaz; sunucu adında %, \\ veya @ karakteri kullanılamaz."
+        )
     try:
         port = parsed.port
     except ValueError:
@@ -163,6 +174,10 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     (DNS rebinding) iç adrese yönlendirilemez. TLS sertifikası ve SNI yine sunucu adına göre doğrulanır."""
 
     def connect(self):
+        # Son savunma: bağlanılacak ad (vekil varsa tünelin hedefi) izin listesinde olmalı.
+        target = (self._tunnel_host or self.host or "").lower()
+        if target not in allowed_source_hosts():
+            raise UnsafeSourceURL(f"Kaynak sunucusu ({target or 'boş'}) izin verilen sunucular arasında değil.")
         if self._tunnel_host:
             # HTTPS_PROXY tanımlıysa bağlantı vekile gider ve hedefin adını vekil çözer; adres burada
             # denetlenir ama vekilin bağlandığı adrese sabitlenemez (README, "Üretim notları").
@@ -221,6 +236,8 @@ def _download(url: str, timeout: int) -> bytes:
     # Bağlanmadan hemen önce denetlenir; bağlantı kurulurken ve her yönlendirmede denetim yinelenir.
     check_source_url(url)
     request = Request(url, headers={"User-Agent": "FamSecur/1.0", "Accept": "*/*"})
+    # Bağlantı urllib'in kendi ayrıştırdığı ad (Request.host) ile değil, denetlenen adla kurulur (FS-011).
+    request.host = urlparse(url).hostname
     with _open(request, timeout) as response:
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
@@ -238,7 +255,7 @@ def _get(url: str, timeout: int) -> bytes:
         except HTTPError:
             raise
         except (URLError, TimeoutError, socket.timeout, ConnectionError):
-            time.sleep(RETRY_DELAY)
+            time.sleep(RETRY_DELAY)  # nosemgrep: arbitrary-sleep (indirme yeniden denemesi arasında bekleme)
             return _download(url, timeout)
     except Exception as exc:
         exc.famsecur_url = url
@@ -265,7 +282,12 @@ def fetch_usom(category: str, days: int = 30, max_criticality: int = 4, timeout:
                 domain = hostname(str(item.get("url", "")))
                 if DOMAIN_RE.match(domain) and not is_public_suffix(domain):
                     found.add(domain)
-            if page >= int(payload.get("pageCount") or 0):
+            page_count = int(payload.get("pageCount") or 0)
+            if page_count > USOM_MAX_PAGES:
+                raise ValueError(
+                    f"USOM yanıtı {page_count} sayfa bildiriyor; en fazla {USOM_MAX_PAGES} sayfa okunur, liste değiştirilmedi."
+                )
+            if page >= page_count:
                 break
             page += 1
     return found
@@ -345,13 +367,28 @@ def parse_list(text: str) -> set[str]:
     return domains
 
 
+# Bir UT1 kategori arşivinde birkaç dosya bulunur (domains, urls, usage...); bu sınır çok üstündedir.
+UT1_MAX_MEMBERS = 1000
+
+
 def fetch_ut1(timeout: int = DEFAULT_TIMEOUT) -> dict[str, str]:
     """UT1 listelerini indirir; alan adı → FamSecur kategorisi döndürür."""
     found: dict[str, str] = {}
     for name, category in UT1_CATEGORIES.items():
         data = _get(UT1_DOWNLOAD.format(name=name), timeout)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-            member = next((m for m in archive.getmembers() if m.isfile() and m.name.endswith("/domains")), None)
+            # Üyeler akış hâlinde ve sayılarak okunur (FS-008): getmembers() bütün arşivi açıp her üye için bir
+            # TarInfo tutuyordu; boş üyeler çok iyi sıkıştığı için 2 MB'lık bir arşiv 300.000 üye taşıyabilir.
+            member = None
+            for count, candidate in enumerate(archive, 1):
+                if count > UT1_MAX_MEMBERS:
+                    raise ValueError(
+                        f"UT1 '{name}' arşivinde beklenenden fazla dosya var (en fazla {UT1_MAX_MEMBERS}); "
+                        "liste değiştirilmedi."
+                    )
+                if candidate.isfile() and candidate.name.endswith("/domains"):
+                    member = candidate
+                    break
             if member is None:
                 raise ValueError(f"UT1 '{name}' arşivinde domains dosyası yok.")
             # Sıkıştırma bombasına karşı açılan dosya da MAX_BYTES ile sınırlanır: önce başlıktaki boyut,

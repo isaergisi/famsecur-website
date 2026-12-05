@@ -1,0 +1,23 @@
+# Doğrudan bağımlılıklar ve izin verilen aralıklar. Kurulumda bu dosya değil, ondan üretilen ve bütün
+# paketleri sürüm + SHA-256 özetiyle sabitleyen requirements.txt kullanılır:
+#   pip install --require-hashes -r requirements.txt
+# Bu dosyayı değiştirdikten sonra kilidi yeniden üretin (pip-tools yalnızca geliştirme aracıdır, sunucuya
+# kurulmaz; bkz. README, "Bağımlılık kilidi"). Kilit CI'daki en düşük Python sürümüyle (3.11) üretilir.
+#
+# Alt sınırlar bilinen açığı olmayan ilk sürümlerdir (PyPI/OSV, 5 Aralık 2026):
+#   Django 5.2.17 / 6.1.1 (6.0 serisi destek dışı ve 6.0.8 öncesi açıklı olduğundan dışarıda),
+#   djangorestframework 3.18.2, djangorestframework-simplejwt 5.5.1 (5.3.0-5.4.x döndürülmüş yenileme
+#   anahtarlarını kara listeye yazmıyordu, 5.5.0'da GHSA-5vcc-86wm-547q var).
+Django>=5.2.17,!=6.0.*,!=6.1.0,<7
+djangorestframework>=3.18.2,<4
+djangorestframework-simplejwt>=5.5.1,<6
+django-cors-headers>=4.4,<5
+drf-spectacular>=0.28
+drf-spectacular-sidecar>=2025.1
+scikit-learn>=1.9,<1.10
+joblib>=1.4
+tldextract>=5.1
+certifi>=2024.2
+dj-database-url>=2.2
+psycopg[binary]>=3.2
+redis>=5,<9

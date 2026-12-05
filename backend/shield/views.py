@@ -1,16 +1,20 @@
 from datetime import timedelta
 
+from django.conf import settings
+from django.db import transaction
 from django.db.models import Count
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view, inline_serializer
 from rest_framework import generics, mixins, permissions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdminOrReadOnly, IsAdminRole
+from config.audit import audit
 from config.schema import AUTH_ERRORS, E400, E404, E429
 
 from .classifier import CATEGORY_LABELS, OFFICIAL_SOURCE_NAME, analyze_domain, official_gambling_domains
@@ -60,6 +64,21 @@ OpenApiResponse_CHECK = inline_serializer("DegerlendirmeYaniti", {
 })
 
 
+# Veritabanındaki tam sayı kimliklerin (BigAutoField) üst sınırı; daha büyük değer SQLite'ta OverflowError verir.
+MAX_ID = 2**63 - 1
+
+
+def positive_int_param(value, name, label):
+    """Sorgu parametresini pozitif tam sayıya çevirir; olmazsa 500 yerine alan bazlı 400 (FS-009)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if not 0 < number <= MAX_ID:
+        raise ValidationError({name: [f"{label} pozitif bir tam sayı olmalı."]})
+    return number
+
+
 def family_of(user) -> Family:
     try:
         return user.family
@@ -72,6 +91,9 @@ class FamilyScopedMixin:
     """Her kullanıcı yalnızca kendi ailesinin verilerini görür ve değiştirir."""
 
     related_name: str
+    # Aile başına kayıt sınırı (FS-006): ayarın adı ve sınır aşılınca dönen mesaj ({limit} yerine sayı gelir).
+    max_items_setting: str | None = None
+    max_items_message = ""
 
     @property
     def family(self) -> Family:
@@ -90,7 +112,17 @@ class FamilyScopedMixin:
         return context
 
     def perform_create(self, serializer):
-        serializer.save(family=self.family)
+        if self.max_items_setting is None:
+            serializer.save(family=self.family)
+            return
+        limit = getattr(settings, self.max_items_setting)
+        with transaction.atomic():
+            # Aile satırı kilitlenir; PostgreSQL'de aynı ailenin eşzamanlı eklemeleri sırayla sayılır. SQLite
+            # satır kilidini desteklemez; orada eşzamanlı isteklerle sınır 1-2 kayıt aşılabilir.
+            family = Family.objects.select_for_update().get(pk=self.family.pk)
+            if getattr(family, self.related_name).count() >= limit:
+                raise ValidationError(self.max_items_message.format(limit=limit))
+            serializer.save(family=family)
 
 
 @extend_schema_view(
@@ -135,6 +167,8 @@ class PolicyView(generics.RetrieveUpdateAPIView):
 class DeviceViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
     serializer_class = DeviceSerializer
     related_name = "devices"
+    max_items_setting = "FAMSECUR_MAX_DEVICES"
+    max_items_message = "Bir ailede en fazla {limit} cihaz olabilir."
 
 
 @extend_schema_view(
@@ -149,6 +183,8 @@ class DeviceViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
 class WhitelistViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
     serializer_class = WhitelistEntrySerializer
     related_name = "whitelist"
+    max_items_setting = "FAMSECUR_MAX_WHITELIST"
+    max_items_message = "Beyaz listede en fazla {limit} kayıt olabilir."
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -170,6 +206,8 @@ class BlockListViewSet(FamilyScopedMixin, viewsets.ModelViewSet):
 
     serializer_class = BlockEntrySerializer
     related_name = "blocklist"
+    max_items_setting = "FAMSECUR_MAX_BLOCKLIST"
+    max_items_message = "Engel listesinde en fazla {limit} kayıt olabilir."
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -229,7 +267,7 @@ class BlockEventViewSet(
         if params.get("action"):
             qs = qs.filter(action=params["action"])
         if params.get("device"):
-            qs = qs.filter(device_id=params["device"])
+            qs = qs.filter(device_id=positive_int_param(params["device"], "device", "Cihaz kimliği"))
         if params.get("search"):
             qs = qs.filter(domain__icontains=params["search"])
         return qs
@@ -297,18 +335,23 @@ class BlockEventViewSet(
     description=(
         "Sıra: cihaz koruması → beyaz liste → tehdit kaynakları → resmî kumar havuzu → sinyal puanlaması. "
         "Engellenirse olay kaydedilir ve **201**, izin verilirse hiçbir şey kaydedilmez ve **200** döner. "
-        "Alan adı hiçbir listede yoksa `ai` alanında yapay zekâ risk tahmini de gelir (kararı değiştirmez)."
+        "Alan adı hiçbir listede yoksa `ai` alanında yapay zekâ risk tahmini de gelir (kararı değiştirmez). "
+        "Kullanıcı başına dakikada 60 istekle sınırlıdır (`FAMSECUR_CHECK_RATE`)."
     ),
     request=CheckDomainSerializer,
     responses={
         200: OpenApiResponse_CHECK,
         201: OpenApiResponse_CHECK,
         400: E400,
+        429: E429,
         **AUTH_ERRORS,
     },
 )
 class CheckDomainView(APIView):
     """POST /api/check/ — bir cihazdan gelen DNS sorgusunu aile politikasıyla değerlendirir."""
+
+    # Kullanıcı başına (FS-006): her riskli istek kalıcı bir BlockEvent satırı yazar.
+    throttle_scope = "check"
 
     def post(self, request):
         family = family_of(request.user)
@@ -367,6 +410,23 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
     def get_serializer_context(self):
         return {**super().get_serializer_context(), "view_action": self.action}
 
+    @staticmethod
+    def audit_target(source):
+        return f"threat_source:{source.pk}:{source.name}"
+
+    def perform_create(self, serializer):
+        source = serializer.save()
+        audit(self.request, "threat_source.create", self.audit_target(source))
+
+    def perform_update(self, serializer):
+        source = serializer.save()
+        audit(self.request, "threat_source.update", self.audit_target(source), fields=",".join(sorted(self.request.data)))
+
+    def perform_destroy(self, instance):
+        target = self.audit_target(instance)
+        instance.delete()
+        audit(self.request, "threat_source.delete", target)
+
     @extend_schema(
         summary="Kaynağı adresinden şimdi güncelle",
         description="Kaynak adresinden (USOM API, UT1 arşivleri, düz metin liste veya XML sicil) alan adlarını çeker. "
@@ -380,10 +440,12 @@ class ThreatSourceViewSet(viewsets.ModelViewSet):
         try:
             count = refresh_source(source)
         except Exception:
+            audit(self.request, "threat_source.refresh", self.audit_target(source), sonuc="basarisiz")
             return Response(
                 {"detail": f"Kaynak güncellenemedi, eski liste korundu. {source.last_fetch_error}", "errors": {}},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+        audit(self.request, "threat_source.refresh", self.audit_target(source), sonuc="basarili", alan_adi=count)
         data = self.get_serializer(source).data
         data["detail"] = f"{count} alan adı alındı."
         return Response(data)
@@ -589,15 +651,19 @@ class ConsentView(APIView):
     def post(self, request):
         from accounts.serializers import LEGAL_VERSION
 
+        if not isinstance(request.data, dict):
+            raise ValidationError("İstek gövdesi bir JSON nesnesi olmalı.")
         kind = request.data.get("kind")
-        give = bool(request.data.get("give"))
-        if kind not in REVOCABLE_CONSENTS:
-            return Response({"detail": "Bu onay panelden değiştirilemez."}, status=status.HTTP_400_BAD_REQUEST)
+        give = request.data.get("give", False)
+        if not isinstance(give, bool):
+            raise ValidationError({"give": ["true veya false olmalı."]})
+        if not isinstance(kind, str) or kind not in REVOCABLE_CONSENTS:
+            return Response({"detail": "Bu onay panelden değiştirilemez.", "errors": {}}, status=status.HTTP_400_BAD_REQUEST)
         family = family_of(request.user)
         active = request.user.consents.filter(kind=kind, withdrawn_at__isnull=True)
         if give:
             if kind == ConsentRecord.Kind.PLUS_SUMMARY and family.plan != Family.Plan.PLUS:
-                return Response({"detail": "Günlük özet yalnızca Aile Plus paketinde vardır."}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"detail": "Günlük özet yalnızca Aile Plus paketinde vardır.", "errors": {}}, status=status.HTTP_400_BAD_REQUEST)
             if not active.exists():
                 ConsentRecord.objects.create(user=request.user, kind=kind, version=LEGAL_VERSION)
         else:

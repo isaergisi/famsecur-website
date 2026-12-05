@@ -1,0 +1,31 @@
+# Haftalık bağımlılık güncellemeleri. Gürültüyü azaltmak için minor ve patch güncellemeleri ekosistem
+# başına tek PR'da toplanır; major güncellemeler ayrı PR olarak gelir. Güvenlik güncellemeleri
+# (Dependabot security updates) bu gruplamadan bağımsız olarak hemen açılır.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]

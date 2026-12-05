@@ -15,7 +15,8 @@ from html import escape
 from django.conf import settings
 from django.http import Http404, HttpResponse, JsonResponse
 from rest_framework.exceptions import AuthenticationFailed
-from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from accounts.authentication import VersionedJWTAuthentication
 
 ADMIN_LOGIN_URL = "/django-admin/login/"
 FORBIDDEN_MESSAGE = "API belgesi yalnızca yöneticilere açıktır."
@@ -27,7 +28,7 @@ def _request_user(request):
     if user is not None and user.is_authenticated:
         return user
     try:
-        result = JWTAuthentication().authenticate(request)
+        result = VersionedJWTAuthentication().authenticate(request)
     except AuthenticationFailed:
         return None
     return result[0] if result else None
@@ -41,12 +42,13 @@ def _forbidden(request, as_json):
     if as_json:
         return JsonResponse({"detail": FORBIDDEN_MESSAGE, "errors": {}}, status=403)
     login_url = f"{ADMIN_LOGIN_URL}?next={escape(request.get_full_path())}"
+    # Gövdeye giren tek dış değer (istek yolu) escape() ile kaçırıldı; diğerleri sabit metin.
     body = (
         '<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>FamSecur API belgesi</title></head>'
         f"<body><p>{FORBIDDEN_MESSAGE} Yönetici hesabınızla "
-        f'<a href="{login_url}">yönetici girişi</a> yapıp sayfayı yeniden açın.</p></body></html>'
+        f'<a href="{login_url}">yönetici girişi</a> yapıp sayfayı yeniden açın.</p></body></html>'  # nosemgrep: raw-html-format
     )
-    return HttpResponse(body, status=403)
+    return HttpResponse(body, status=403)  # nosemgrep: direct-use-of-httpresponse (body yukarıda kaçırıldı)
 
 
 def api_docs_view(view, as_json=False):

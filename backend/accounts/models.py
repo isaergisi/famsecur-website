@@ -9,7 +9,8 @@ class UserManager(BaseUserManager):
         if not email:
             raise ValueError("E-posta adresi zorunludur.")
         user = self.model(email=self.normalize_email(email).lower(), **extra_fields)
-        user.set_password(password)
+        # Şifre kuralları çağıran katmanda denetlenir (kayıt/kullanıcı serializer'ları, createsuperuser).
+        user.set_password(password)  # nosemgrep: unvalidated-password
         user.save(using=self._db)
         return user
 
@@ -31,8 +32,12 @@ class User(AbstractUser):
         ADMIN = "admin", "Yönetici"
 
     username = None
-    email = models.EmailField("e-posta", unique=True)
+    email = models.EmailField(
+        "e-posta", unique=True, error_messages={"unique": "Bu e-posta adresiyle zaten bir hesap var."}
+    )
     role = models.CharField(max_length=10, choices=Role.choices, default=Role.PARENT)
+    # JWT'lere claim olarak konur (accounts.tokens). Artınca verilmiş bütün anahtarlar geçersiz olur.
+    token_version = models.PositiveIntegerField(default=0, editable=False)
 
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
@@ -41,6 +46,17 @@ class User(AbstractUser):
 
     class Meta:
         ordering = ["-date_joined"]
+
+    def set_password(self, raw_password):
+        super().set_password(raw_password)
+        # Şifre değişince (API, Django admin, changepassword komutu) bütün oturumlar kapanır.
+        # Kaydeden kod token_version'ı da kaydetmelidir (save() ya da update_fields'e eklenerek).
+        if self.pk is not None:
+            self.revoke_tokens()
+
+    def revoke_tokens(self):
+        """Verilmiş bütün erişim ve yenileme anahtarlarını geçersiz kılar (kaydetmez)."""
+        self.token_version += 1
 
     @property
     def is_admin(self) -> bool:

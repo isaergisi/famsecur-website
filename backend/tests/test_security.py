@@ -29,6 +29,9 @@ from .test_api import BaseAPITest
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 COOKIE = settings.REFRESH_COOKIE_NAME
+# Üretim ayarlarıyla açılan alt süreçler için: DEBUG kapalıyken REDIS_URL zorunludur. Ayarlar yüklenirken
+# Redis'e bağlanılmaz; bu testlerde önbellek kullanılmadığından çalışan bir Redis gerekmez.
+TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
 
 
 class LogoutAndBlacklistTests(BaseAPITest):
@@ -256,6 +259,7 @@ class DeploySettingsTests(BaseAPITest):
             DJANGO_JWT_SIGNING_KEY="baska-bir-sahte-ama-uzun-jwt-imza-anahtari-Hd3!sK8#wB5$yN2^cF6&",
             DJANGO_ALLOWED_HOSTS="famsecur.example",
             CSRF_TRUSTED_ORIGINS="https://famsecur.example,https://www.famsecur.example",
+            REDIS_URL=TEST_REDIS_URL,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("no issues", result.stdout)
@@ -272,6 +276,7 @@ class DeploySettingsTests(BaseAPITest):
             DJANGO_DEBUG="0", DJANGO_SECRET_KEY="x" * 60, DJANGO_JWT_SIGNING_KEY="y" * 60,
             DJANGO_SECURE_HSTS_SECONDS="31536000",
             DJANGO_SECURE_PROXY_SSL_HEADER="1", CSRF_TRUSTED_ORIGINS="https://famsecur.example",
+            REDIS_URL=TEST_REDIS_URL,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -287,8 +292,9 @@ class ForwardedForThrottleTests(BaseAPITest):
     """Hız sınırı istemcinin gönderdiği X-Forwarded-For başlığıyla atlatılamamalı."""
 
     def login_from(self, forwarded_for):
+        # Her denemede farklı hesap: hesap bazlı sınır (FS-001) değil, yalnızca IP sınırı ölçülür.
         return self.client.post(
-            "/api/auth/login/", {"email": "yok@example.com", "password": "Yanlis.123"},
+            "/api/auth/login/", {"email": f"yok-{forwarded_for}@example.com", "password": "Yanlis.123"},
             format="json", HTTP_X_FORWARDED_FOR=forwarded_for,
         )
 

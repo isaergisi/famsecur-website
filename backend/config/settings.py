@@ -5,6 +5,8 @@ varsayılanlar yalnızca DEBUG açıkken kullanılır.
 """
 
 import os
+import re
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -61,6 +63,30 @@ def env_list(name, default=""):
     """Virgülle ayrılmış ortam değişkenini boş öğeler olmadan listeye çevirir."""
     return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
 
+
+def env_positive_int(name, default):
+    """Pozitif tam sayı ortam değişkeni; tanımsız ya da boşsa varsayılan. Geçersizse sunucu açılmaz."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ImproperlyConfigured(f"{name} ortam değişkeni pozitif bir tam sayı olmalıdır (verilen: {raw!r}).")
+    return value
+
+def env_rate(name, default):
+    """DRF hız sınırı biçiminde ortam değişkeni (ör. "60/minute"); geçersizse sunucu açılmaz."""
+    value = os.environ.get(name, "").strip() or default
+    if not re.fullmatch(r"[1-9][0-9]*/(s|sec|second|m|min|minute|h|hour|d|day)", value):
+        raise ImproperlyConfigured(
+            f"{name} ortam değişkeni geçersiz: {value!r}. Biçim: <sayı>/<second|minute|hour|day>, ör. {default}."
+        )
+    return value
+
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
@@ -83,6 +109,7 @@ MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
+    "config.middleware.RejectNullCharactersMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -126,6 +153,85 @@ else:
         }
     }
 
+# Önbellek: DRF hız sınırı sayaçları burada tutulur. Bellek içi önbellek (LocMemCache) her gunicorn
+# worker'ında ayrıdır ve yeniden başlatmada sıfırlanır; 4 worker'da gerçek sınır 4 katına çıkar. Bu yüzden
+# üretimde bütün worker'ların paylaştığı Redis gerekir: REDIS_URL, ör. redis://127.0.0.1:6379/0
+# (TLS için rediss://, Unix soketi için unix:///run/redis/redis.sock?db=0).
+#   REDIS_URL verilmişse      → Redis (testler hariç)
+#   testlerde, DEBUG açıkken  → LocMemCache
+#   DEBUG kapalı, REDIS_URL yok → sunucu açılmaz; tek süreçli kurulumda FAMSECUR_ALLOW_LOCAL_CACHE=1
+# Testler REDIS_URL verilmiş olsa da LocMemCache kullanır: testler cache.clear() çağırır, bu Redis'te
+# FLUSHDB demektir ve paylaşılan bir Redis'teki üretim sayaçlarını silerdi.
+# Redis çalışırken erişilemez olursa istekler 500 vermez, hız sınırı geçici olarak devre dışı kalır
+# (config/throttling.py).
+TESTING = sys.argv[1:2] == ["test"]
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+REDIS_URL_SCHEMES = ("redis://", "rediss://", "unix://")
+# Redis yanıt vermezse istek bu sürelerden fazla beklemez (saniye).
+REDIS_CONNECT_TIMEOUT = 1
+REDIS_SOCKET_TIMEOUT = 2
+LOCAL_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+if TESTING:
+    CACHES = LOCAL_CACHE
+elif REDIS_URL:
+    if not REDIS_URL.startswith(REDIS_URL_SCHEMES):
+        raise ImproperlyConfigured(
+            "REDIS_URL ortam değişkeni redis://, rediss:// veya unix:// ile başlamalıdır, "
+            "ör. redis://127.0.0.1:6379/0."
+        )
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "famsecur",
+            "OPTIONS": {
+                "socket_connect_timeout": REDIS_CONNECT_TIMEOUT,
+                "socket_timeout": REDIS_SOCKET_TIMEOUT,
+            },
+        }
+    }
+elif DEBUG or os.environ.get("FAMSECUR_ALLOW_LOCAL_CACHE") == "1":
+    CACHES = LOCAL_CACHE
+else:
+    raise ImproperlyConfigured(
+        "REDIS_URL ortam değişkeni üretimde (DJANGO_DEBUG=0) zorunludur, ör. redis://127.0.0.1:6379/0. "
+        "Bellek içi önbellekte hız sınırı sayaçları her worker'da ayrı tutulur ve yeniden başlatmada "
+        "sıfırlanır. Sunucu tek süreçle çalışıyorsa (ör. tek worker'lı gunicorn) bilerek "
+        "FAMSECUR_ALLOW_LOCAL_CACHE=1 verin (bkz. README, \"Üretim notları\")."
+    )
+
+# Loglar standart hataya (stderr) yazılır; gunicorn/systemd bunları journal'a ya da log dosyasına taşır.
+# "config" hız sınırının Redis hatalarını (config.throttling), "shield" zamanlayıcıyı ve yapay zekâ modelini,
+# "django.security" ALLOWED_HOSTS, CSRF gibi güvenlik olaylarını, "famsecur.audit" yönetici işlemlerini ve
+# oturum güvenliği olaylarını (ör. yenileme anahtarının yeniden kullanımı) kapsar. Seviye DJANGO_LOG_LEVEL ile.
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+DJANGO_LOG_LEVEL = os.environ.get("DJANGO_LOG_LEVEL", "").strip().upper() or "INFO"
+if DJANGO_LOG_LEVEL not in LOG_LEVELS:
+    raise ImproperlyConfigured(
+        f"DJANGO_LOG_LEVEL ortam değişkeni geçersiz: {os.environ.get('DJANGO_LOG_LEVEL')!r}. "
+        f"Geçerli değerler: {', '.join(LOG_LEVELS)} (ya da tanımsız bırakın, varsayılan INFO)."
+    )
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "standard"},
+    },
+    "loggers": {
+        **{
+            name: {"handlers": ["console"], "level": DJANGO_LOG_LEVEL, "propagate": False}
+            for name in ("config", "shield", "django.security", "famsecur.audit")
+        },
+        # Yakalanmayan istisnalar (500) traceback'iyle. Django'nun varsayılanında DEBUG kapalıyken bu kayıtlar
+        # yalnızca mail_admins'e gider; ADMINS boş olduğu için hiçbir yere yazılmıyordu (FS-009). 4xx
+        # uyarıları (WARNING) gürültü olmasın diye yazılmaz.
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+    },
+}
+
 AUTH_USER_MODEL = "accounts.User"
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -163,7 +269,8 @@ if _num_proxies < 0:
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        # JWTAuthentication + token_version denetimi (şifre değişince erişim anahtarları da hemen düşer).
+        "accounts.authentication.VersionedJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
@@ -172,17 +279,44 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
-    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.ScopedRateThrottle"],
+    # Yalnızca JSON gövde kabul edilir (projede dosya yükleme yok). Form ve multipart gövdeler CORS ön-uçuşu
+    # gerektirmediği için karşı siteden gönderilebiliyordu (giriş CSRF'si, FS-002); artık 415 döner.
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # Gezinilebilir API (HTML form arayüzü) yalnızca geliştirmede; üretimde uçların alanlarını ve metotlarını
+    # sergilemesin, CSP'siz HTML ve csrftoken çerezi üretmesin (FS-010). API belgesi kendi renderer'larını kullanır.
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
+    + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
+    "TEST_REQUEST_DEFAULT_FORMAT": "json",
+    # Redis hatasında istek 500 yerine sınırlanmadan geçer ve ERROR logu yazılır; Redis düşükken hız
+    # sınırı (parola denemesi koruması dâhil) çalışmaz. Gerekçe ve izleme: config/throttling.py, README.
+    "DEFAULT_THROTTLE_CLASSES": ["config.throttling.FailOpenScopedRateThrottle"],
     "NUM_PROXIES": _num_proxies,
     "DEFAULT_THROTTLE_RATES": {
         "public_analyze": "30/minute",
         "contact": "5/hour",
         "auth": "20/minute",
+        "register": "5/hour",
+        "password_change": "5/hour",
         "blocked_domains": "60/minute",
         "admin_blocked_domains": "120/minute",
         "threat_summary": "30/minute",
+        # Ebeveynin /api/check/ uç noktası (kullanıcı başına). Her riskli istek kalıcı bir olay satırı yazar.
+        "check": env_rate("FAMSECUR_CHECK_RATE", "60/minute"),
     },
 }
+
+# Aile başına kayıt sınırları (FS-006). Aşılınca ekleme 400 ve Türkçe mesaj döner.
+FAMSECUR_MAX_DEVICES = env_positive_int("FAMSECUR_MAX_DEVICES", 50)
+FAMSECUR_MAX_WHITELIST = env_positive_int("FAMSECUR_MAX_WHITELIST", 1000)
+FAMSECUR_MAX_BLOCKLIST = env_positive_int("FAMSECUR_MAX_BLOCKLIST", 1000)
+
+# Hesap bazlı giriş sınırı (config.throttling.LoginFailureLimiter): aynı e-postaya bu kadar dakikada bu
+# kadar başarısız denemeden sonra, pencere kayana kadar giriş 429 döner. IP sınırından (auth) bağımsızdır.
+FAMSECUR_LOGIN_MAX_FAILURES = env_positive_int("FAMSECUR_LOGIN_MAX_FAILURES", 10)
+FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES = env_positive_int("FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES", 15)
+
+# Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir, yeniden giriş gerekir.
+FAMSECUR_SESSION_MAX_DAYS = env_positive_int("FAMSECUR_SESSION_MAX_DAYS", 30)
 
 SIMPLE_JWT = {
     "SIGNING_KEY": JWT_SIGNING_KEY,
@@ -266,7 +400,9 @@ SPECTACULAR_SETTINGS = {
 # Varsayılan kaynakların, USOM'un, UT1'in ve resmî kumar sicilinin sunucuları zaten izinlidir (shield/fetchers.py).
 FAMSECUR_SOURCE_EXTRA_HOSTS = env_list("FAMSECUR_SOURCE_EXTRA_HOSTS")
 
-CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+# Varsayılan: geliştirmede (DEBUG açık) Vite'in adresleri, üretimde boş liste. Üretimde arayüz ile API aynı
+# adresteyse CORS gerekmez; farklı adresteyse arayüzün adresi açıkça yazılmalıdır.
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173" if DEBUG else "")
 # Yenileme çerezinin farklı adresteki arayüzden gelen isteklerle de gönderilebilmesi için.
 CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")

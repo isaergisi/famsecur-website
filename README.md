@@ -94,6 +94,17 @@ Paket kuralları `Family` modelinde tek yerde tutulur ve karar motoru, API ve pa
 - Olaylar elle oluşturulamaz (`POST /api/events/` → `405`); yalnızca karar motoru üretir.
 - Aynı ailede aynı adlı iki cihaz veya aynı alan adı iki kez beyaz listede olamaz.
 - Yönetici kendi hesabını silemez, rolünü düşüremez veya kapatamaz.
+- **Yönetici hiyerarşisi:** yönetici ya da süper kullanıcı olan bir hesabı
+  kapatmak, silmek ve yönetici rolüyle yeni hesap açmak yalnızca Django süper
+  kullanıcısına (`is_superuser`, ör. `createsuperuser` ile açılan hesap)
+  serbesttir; diğer yöneticiler `403` alır. Böylece ele geçirilmiş tek bir
+  yönetici hesabı diğer yöneticileri kilitleyemez. Ebeveyn hesaplarını her
+  yönetici yönetebilir.
+- **Denetim kaydı:** kullanıcı oluşturma, aktif/pasif yapma, silme ve tehdit
+  kaynağı ekleme, değiştirme, silme, "Şimdi güncelle" işlemleri `famsecur.audit`
+  logger'ına INFO seviyesinde yazılır (işlem, yapan kişinin kimliği ve e-postası,
+  hedef, zaman); hiyerarşiye takılan denemeler WARNING olarak yazılır. Kişisel
+  veri olarak yalnızca kimlik ve e-posta yazılır.
 - Herkese açık uç noktalar hız sınırlıdır (demo analizi 30/dk, iletişim formu 5/saat).
 
 ## API uç noktaları
@@ -159,6 +170,10 @@ Tüm hatalar aynı biçimde ve Türkçe döner (`config/exceptions.py`):
 hatası yoksa `{}`). Arayüz `errors` içindeki mesajları ilgili form alanının
 altında, diğer hataları uyarı kutusu veya bildirim (toast) olarak gösterir.
 
+Sorgu parametreleri de doğrulanır: ör. `?device=abc` ya da NUL karakteri
+içeren bir arama 500 değil 400 döner. Yine de oluşan 500'ler `django.request`
+logger'ıyla traceback'leriyle standart hataya yazılır.
+
 Kullanılan HTTP durum kodları: 200, 201, 204, 400 (geçersiz veri), 401 (giriş
 yok veya anahtar geçersiz), 403 (yetki yok), 404 (kayıt yok ya da başka bir
 aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
@@ -181,13 +196,46 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
   bir kez yenileyip isteği tekrarlar; yenilenemezse oturum kapatılır
   (`frontend/src/api.js`).
 - **Her yenilemede** kullanılan yenileme anahtarı kara listeye alınır, yenisi
-  çereze yazılır (`ROTATE_REFRESH_TOKENS` + `BLACKLIST_AFTER_ROTATION`). Eski
-  bir anahtar tekrar kullanılırsa 401 döner.
+  çereze yazılır. Yenileme atomiktir: aynı anahtarla eşzamanlı gelen
+  isteklerden yalnızca biri yeni anahtar alır, diğerleri 401 (PostgreSQL'de
+  satır kilidi, SQLite'ta kara liste tablosunun benzersizlik kısıtı).
+- **Yeniden kullanım tespiti:** kara listedeki (daha önce kullanılmış ya da
+  çıkışta kapatılmış) bir yenileme anahtarı tekrar gelirse anahtar çalınmış
+  olabilir; hangi kopyanın meşru olduğu bilinemediği için kullanıcının **bütün**
+  oturumları kapatılır (bütün yenileme anahtarları kara listeye alınır,
+  `token_version` artar) ve `famsecur.audit` logger'ına kullanıcı kimliği ve
+  IP adresiyle WARNING yazılır (anahtarın kendisi loglanmaz). Yan etki: yenileme
+  yanıtı ağda kaybolan bir istemci eski anahtarla yeniden denerse o kullanıcı
+  her yerden çıkış yapmış olur.
+- **Mutlak oturum ömrü:** yenileme anahtarının 7 günlük süresi her yenilemede
+  baştan başlar, ama şifreyle giriş anı (`auth_time` claim'i) zincir boyunca
+  taşınır. `FAMSECUR_SESSION_MAX_DAYS` (varsayılan 30) gün geçince yenileme
+  reddedilir ve yeniden giriş gerekir.
 - **Çıkış** (`POST /api/auth/logout/`) yenileme anahtarını kara listeye alır ve
   çerezi siler. Anahtar yoksa ya da geçersizse 400 döner.
-- **Şifre değiştirilince** kullanıcının bütün yenileme anahtarları kara listeye
-  alınır; diğer cihazlar en geç 30 dakika içinde (erişim anahtarı dolunca)
-  oturumdan düşer. Şifreyi değiştiren oturuma yeni anahtar verilir.
+- **Şifre değiştirilince** (API, Django admin ya da `changepassword` komutuyla)
+  ve **yönetici hesabı pasifleştirince** kullanıcının `token_version` değeri
+  artar. Bu değer her erişim ve yenileme anahtarında claim olarak taşınır;
+  uyuşmayan anahtar 401 alır. Böylece diğer cihazlardaki oturumlar, **erişim
+  anahtarları dâhil, hemen** düşer (eskiden erişim anahtarı 30 dakika geçerli
+  kalıyordu) ve pasifleştirilen hesap yeniden açılsa da eski anahtarları geri
+  gelmez. Şifreyi değiştiren oturuma yeni anahtar verilir. Bu garanti kurulu
+  simplejwt sürümüne bağlı değildir; yenileme anahtarları ayrıca kara listeye
+  de alınır. `token_version` claim'i olmayan (bu değişiklikten önce verilmiş)
+  anahtarlar kabul edilmez.
+- **API yalnızca JSON gövde kabul eder** (`DEFAULT_PARSER_CLASSES`). Form
+  (`application/x-www-form-urlencoded`) ve `multipart` gövdeler 415 döner:
+  bu türler CORS ön-uçuşu gerektirmediği için başka bir sitedeki görünmez bir
+  form, ziyaretçiyi saldırganın hesabına giriş yaptırabiliyordu (giriş CSRF'si).
+- **Çerez yazan ve okuyan uçlar** (`register`, `login`, `refresh`, `logout`)
+  ayrıca `Origin` başlığını denetler (`accounts.permissions.TrustedOrigin`):
+  başlık varsa yalnızca sitenin kendi adresi, `CORS_ALLOWED_ORIGINS` ve
+  `CSRF_TRUSTED_ORIGINS` kabul edilir; `null` dâhil diğerleri 403 alır. Başlık
+  yoksa (curl, Postman, ev ajanı) istek geçer. Arayüz API'den farklı bir
+  adresteyse o adresi `CORS_ALLOWED_ORIGINS`'e yazın.
+- **Gezinilebilir API** (DRF'nin HTML form arayüzü) yalnızca `DEBUG` açıkken
+  vardır; üretimde API yalnızca JSON döndürür. API belgesi (`/api/docs/`)
+  bundan etkilenmez.
 - Tarayıcı dışı istemciler (curl, Postman) yenileme ve çıkış isteklerinde
   anahtarı gövdede `{"refresh": "..."}` olarak da gönderebilir; anahtarı
   `Set-Cookie` başlığından alırlar.
@@ -207,17 +255,52 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 
 | Uç nokta | Kapsam (`DEFAULT_THROTTLE_RATES`) | Sınır |
 | --- | --- | --- |
-| `/api/auth/register/`, `/api/auth/login/` | `auth` | 20/dk |
+| `/api/auth/login/` | `auth` | 20/dk |
+| `/api/auth/register/` | `register` | 5/saat |
+| `/api/auth/login/` (aynı e-postaya başarısız deneme) | hesap bazlı, `FAMSECUR_LOGIN_MAX_FAILURES` / `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | 10 / 15 dk |
+| `/api/auth/change-password/` | `password_change` (kullanıcı başına) | 5/saat |
+| `/api/check/` | `check` (kullanıcı başına, `FAMSECUR_CHECK_RATE`) | 60/dk |
 | `/api/analyze/` | `public_analyze` | 30/dk |
 | `/api/contact-requests/` (gönderme) | `contact` | 5/saat |
 | `/api/blocked-domains/` | `blocked_domains` | 60/dk |
 | `/api/admin/blocked-domains/` | `admin_blocked_domains` | 120/dk |
 | `/api/threat-sources/summary/` | `threat_summary` | 30/dk |
 
-Sınır aşılınca 429 ve Türkçe mesaj döner. Engellenen alan adları aramasında
+Sınır aşılınca 429 ve Türkçe mesaj döner.
+
+**Kayıtta hesap varlığı (kalan risk).** Giriş uç noktası bir e-postanın kayıtlı
+olup olmadığını sızdırmaz (aynı mesaj, aynı süre). Kayıt uç noktası ise var olan
+bir e-posta için "Bu e-posta adresiyle zaten bir hesap var." der; bu, adresin bir
+ebeveyn kontrol hizmetine kayıtlı olduğunu (dolayısıyla evde çocuk olduğunu)
+gösterir. E-posta doğrulaması olmadığı için bu bilinçli olarak kabul edilmiş bir
+risktir; etkisi IP (IPv6'da /64) başına saatte 5 kayıt denemesiyle sınırlanır.
+Kalıcı çözüm e-posta doğrulamalı kayıttır: her durumda "doğrulama e-postası
+gönderdik" yanıtı verilir, adres zaten kayıtlıysa sahibine "zaten hesabınız var"
+e-postası gider.
+
+**Aile başına kayıt sınırları.** Bir ailede en fazla 50 cihaz
+(`FAMSECUR_MAX_DEVICES`), 1.000 beyaz liste (`FAMSECUR_MAX_WHITELIST`) ve 1.000
+engel listesi kaydı (`FAMSECUR_MAX_BLOCKLIST`) olabilir; fazlası 400 ve Türkçe
+mesaj döner. Kayıt ücretsiz olduğu için bu sınırlar ve `/api/check/` sınırı,
+tek bir hesabın veritabanını sınırsız büyütmesini engeller. Engellenen alan adları aramasında
 `search` en az 2 karakter olmalıdır; daha kısası 400 döner.
 
-Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağını
+**Hesap bazlı giriş sınırı.** IP sınırı dağıtık bir saldırganı (botnet, vekil
+havuzu) durdurmaz. Bu yüzden aynı e-posta adresine 15 dakika içinde 10
+başarısız giriş denemesi olunca, pencere kayana kadar o adrese yapılan girişler
+(doğru şifreyle olsa bile) 429 alır. Yalnızca başarısız denemeler sayılır,
+başarılı giriş sayacı sıfırlar; kalıcı kilit yoktur. Sayaç hesabın var olup
+olmamasına bakmaz ve aynı 429'u döndürür, yani hesap varlığını sızdırmaz.
+Önbellekte e-posta değil, küçük harfe çevrilmiş e-postanın SHA-256 özeti tutulur.
+Kalan risk: bir saldırgan belirli bir hesaba her 15 dakikada 10 yanlış deneme
+göndererek o hesabın girişini yavaşlatabilir (kalıcı kilitten bilerek kaçınıldı).
+
+Oturum açmış kullanıcının sınırları (ör. `password_change`) kullanıcı
+kimliğine, diğerleri istemcinin IP adresine göre sayılır. IPv6 adreslerinde
+kimlik adresin tamamı değil **/64 ağıdır**: bir istemcinin elinde genellikle
+bütün bir /64 blok olduğundan, aksi hâlde her istekte farklı adres kullanarak
+sınırı atlatabilirdi. IPv4-mapped adresler (`::ffff:198.51.100.7`) IPv4
+sayılır. Adresin nereden okunacağını
 `DJANGO_NUM_PROXIES` ortam değişkeni belirler (DRF'nin `NUM_PROXIES` ayarı):
 
 - **`0` (varsayılan):** `X-Forwarded-For` başlığı yok sayılır, bağlantının
@@ -232,7 +315,49 @@ Sınırlar istemcinin IP adresine göre sayılır. Adresin nereden okunacağın�
   yazar. Hazır ayar: [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
 
 Negatif ya da sayı olmayan bir değer verilirse sunucu `ImproperlyConfigured`
-hatasıyla açılmaz.
+hatasıyla açılmaz. `1` değeri ancak Django'ya **yalnızca** nginx üzerinden
+ulaşılabiliyorsa güvenlidir: gunicorn'u `127.0.0.1`'e bağlayın (bkz.
+[Üretim notları](#üretim-notları)).
+
+**Sayaçlar nerede tutulur?** DRF sayaçları Django önbelleğinde tutar. Bellek
+içi önbellek (LocMemCache) her gunicorn worker'ında ayrıdır ve yeniden
+başlatmada sıfırlanır: 4 worker'da gerçek sınır 4 katıdır. Bu yüzden
+`REDIS_URL` verildiğinde önbellek bütün worker'ların paylaştığı Redis olur
+(Django'nun yerleşik `RedisCache`'i, anahtar öneki `famsecur`, bağlantı zaman
+aşımı 1 sn, okuma zaman aşımı 2 sn).
+
+| Durum | Önbellek |
+| --- | --- |
+| `REDIS_URL` verilmiş | Redis (`redis://`, `rediss://` ya da `unix://`; başka biçimde sunucu açılmaz) |
+| `DEBUG` açık, `REDIS_URL` yok | LocMemCache (geliştirme) |
+| `python manage.py test` | Her zaman LocMemCache: testler `cache.clear()` çağırır, Redis'te bu `FLUSHDB` demektir |
+| `DEBUG` kapalı, `REDIS_URL` yok | Sunucu `ImproperlyConfigured` hatasıyla açılmaz |
+| `DEBUG` kapalı, `FAMSECUR_ALLOW_LOCAL_CACHE=1` | LocMemCache; yalnızca tek süreçli kurulum (ör. tek worker'lı gunicorn) için bilinçli kaçış yolu |
+
+**Redis erişilemezse.** Bilinçli karar olarak istek reddedilmez: hız sınırı
+sınıfı (`config.throttling.FailOpenScopedRateThrottle`, tüm uç noktalarda ve
+iletişim formunda) önbellek hatasında isteği sınırlamadan geçirir ve
+`config.throttling` logger'ına ERROR seviyesinde, hata türüyle birlikte
+`Hız sınırı önbelleğine erişilemedi (ConnectionError: ...)` satırını yazar.
+Böylece Redis düşünce bütün site 500 vermez; her istek en fazla zaman aşımı
+kadar (birkaç saniye) bekler.
+
+**Kalan risk:** Redis düşük olduğu sürece hiçbir hız sınırı çalışmaz; giriş ve
+kayıt uç noktalarına parola denemesi (brute-force), iletişim formuna ve canlı
+demoya yoğun istek sınırlanmaz. İzleme önerisi:
+
+- Loglarda `Hız sınırı önbelleğine erişilemedi` satırı için uyarı kurun (ör.
+  journald/Loki/CloudWatch'ta bu metne ya da `config.throttling` + `ERROR`
+  filtresine alarm); tek satır bile Redis'in düştüğünü gösterir.
+- Redis'in kendisini ayrıca izleyin: `redis-cli -a ... ping` ile sağlık
+  denetimi, systemd'de `Restart=always`, bellek kullanımı (`INFO memory`).
+- Uzun bir kesintide nginx'teki `limit_req` vekil düzeyinde ikinci savunma
+  hattıdır. [`deploy/nginx.conf.example`](deploy/nginx.conf.example) `/api/auth/`
+  (30/dk, ani 20), `/api/analyze/` (60/dk, ani 30) ve `/api/contact-requests/`
+  gönderimi (10/dk, ani 5) için hazır bölgeler içerir; aşılınca nginx 429 döner.
+  Oranlar Django'nunkinden gevşektir, normalde Türkçe 429'u Django verir. Aynı
+  dosyada API gövdeleri `client_max_body_size 64k` ile sınırlıdır; yalnızca
+  tehdit kaynağı listesini düzenleyen `/api/threat-sources/` 16 MB alır.
 
 ### Uç noktalar
 
@@ -357,7 +482,7 @@ kullanmamızın nedeni budur.
 
 ```bash
 cd backend
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 python -m ml.train_risk_model --download   # verileri indirir (~85 MB) ve eğitir, ~2 dk
 python manage.py test tests                # model testleri dâhil
 ```
@@ -421,7 +546,7 @@ PowerShell'dir). Önce proje klasörüne girin, ör. `cd C:\Users\Ad\famsecur-we
 cd backend
 py -m venv .venv                     # "py" yoksa: python -m venv .venv
 .venv\Scripts\Activate.ps1           # satır başında (.venv) görünmeli
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 $env:DJANGO_DEBUG = "1"              # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate             # oturum kara listesi tabloları da burada oluşur
 python manage.py seed_demo           # demo hesapları ve örnek veri
@@ -455,7 +580,7 @@ biriyle giriş yapın.
 - 2. terminal: `cd frontend`, `npm run dev`
 
 **Güncelleme çektikten sonra** (`git pull` ya da yeni dal) 1. terminalde
-`pip install -r requirements.txt` ve `python manage.py migrate` komutlarını
+`pip install --require-hashes -r requirements.txt` ve `python manage.py migrate` komutlarını
 bir kez çalıştırın; yeni paketler ve tablolar böyle gelir.
 
 Testler (1. terminalde, `.venv` etkinken):
@@ -472,7 +597,7 @@ Backend (1. terminal):
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 export DJANGO_DEBUG=1            # geliştirme modu; her yeni terminalde tekrarlayın
 python manage.py migrate
 python manage.py seed_demo       # demo hesapları ve örnek veri
@@ -503,6 +628,15 @@ Arayüzü her zaman `http://localhost:5173` üzerinden açın. API yayında baş
 adresteyse `frontend/.env` dosyasında `VITE_API_URL` tanımlayın (arayüzle aynı
 sitede olmalı, bkz. [Oturum yönetimi](#oturum-yönetimi)).
 
+Hız sınırı sayaçları geliştirmede bellek içi önbellekte (LocMemCache) tutulur;
+Redis kurmanız gerekmez. Üretimdeki gibi Redis ile denemek isterseniz
+`REDIS_URL` verin (ör. `export REDIS_URL=redis://127.0.0.1:6379/0`, PowerShell'de
+`$env:REDIS_URL = "redis://127.0.0.1:6379/0"`); gerekli `redis` paketi
+`requirements.txt` ile kurulur. Testler `REDIS_URL` verilse de bellek içi
+önbelleği kullanır; yalnızca Redis entegrasyon testi (`tests.test_cache`) bu
+durumda gerçek Redis'e bağlanır, `REDIS_URL` yoksa atlanır. Log seviyesi
+`DJANGO_LOG_LEVEL` ile değişir (varsayılan `INFO`).
+
 Veritabanı varsayılan olarak `backend/db.sqlite3` dosyasıdır. PostgreSQL
 kullanmak için `DATABASE_URL` ortam değişkenini verin:
 
@@ -512,6 +646,31 @@ DATABASE_URL=postgres://famsecur:sifre@localhost:5432/famsecur python manage.py 
 
 PowerShell'de: `$env:DATABASE_URL = "postgres://famsecur:sifre@localhost:5432/famsecur"`.
 Gerekli `psycopg` sürücüsü `requirements.txt` ile kurulur.
+
+### Bağımlılık kilidi
+
+Python bağımlılıkları iki dosyadadır:
+
+- `backend/requirements.in`: doğrudan bağımlılıklar ve izin verilen aralıklar.
+  Alt sınırlar bilinen açığı olmayan sürümlerdir (ör. `djangorestframework-simplejwt>=5.5.1,<6`).
+- `backend/requirements.txt`: `pip-compile --generate-hashes` ile üretilen
+  kilit; dolaylı bağımlılıklar dâhil her paket tam sürüm ve SHA-256 özetiyle
+  sabittir. Kurulum her zaman bu dosyayla ve `--require-hashes` ile yapılır;
+  özeti tutmayan ya da kilitte olmayan bir paket kurulmaz. Ortamda önceden
+  kurulu eski bir sürüm de kilitteki sürüme getirilir.
+
+Kilit, CI'daki en düşük Python sürümüyle (3.11) üretilir; böylece aynı dosya
+3.11 ve 3.13'te kurulur (Django 6.x Python 3.12+ istediği için 3.13'te üretilen
+kilit 3.11'de kurulamaz; 3.11'de üretilen kilit Django 5.2 LTS'yi sabitler).
+Bir paketi eklemek ya da yükseltmek için `requirements.in`'i düzenleyip kilidi
+yeniden üretin. pip-tools yalnızca geliştirme aracıdır, sunucuya kurulmaz:
+
+```bash
+cd backend
+python3.11 -m venv /tmp/pip-tools && /tmp/pip-tools/bin/pip install pip-tools
+/tmp/pip-tools/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt requirements.in
+# tek paketi yükseltmek için: ... --upgrade-package djangorestframework-simplejwt
+```
 
 ### Örnek aileler ve iletişim talepleri (isteğe bağlı)
 
@@ -599,6 +758,10 @@ iç ağa ya da bulut meta veri servisine (`169.254.169.254`) istek atmaması iç
 (SSRF) her indirmede:
 
 - yalnızca `https://` ve varsayılan bağlantı noktası (443) kabul edilir,
+- adreste kullanıcı adı ya da şifre olamaz, sunucu kısmında `%`, `\` ve `@`
+  geçemez (ör. `https://evil.example%2f@izinli/`: denetim izinli adı görür ama
+  urllib başka bir ada bağlanmaya çalışırdı); bağlantı urllib'in ayrıştırdığı
+  adla değil, denetlenen sunucu adıyla kurulur,
 - sunucu izin listesinde olmalıdır: yukarıdaki sekiz kaynağın sunucuları
   (`raw.githubusercontent.com`, USOM, UT1, `hazard.mf.gov.pl`) kendiliğinden
   izinlidir; başka bir liste sunucusu `FAMSECUR_SOURCE_EXTRA_HOSTS` ortam
@@ -627,8 +790,8 @@ komut uyarı yazar.
 
 ### Üretim notları
 
-`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS` ve
-`CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
+`DJANGO_SECRET_KEY`, `DJANGO_JWT_SIGNING_KEY`, `DJANGO_ALLOWED_HOSTS`,
+`REDIS_URL` ve (arayüz API'den farklı bir adresteyse) `CORS_ALLOWED_ORIGINS` ortam değişkenlerini ayarlayın; `DJANGO_DEBUG`'ı
 tanımsız bırakın ya da `0` yapın. `DEBUG` kapalıyken iki gizli anahtardan
 biri eksikse, depodaki geliştirme anahtarlarından birine eşitse, 50
 karakterden kısaysa ya da iki anahtar birbirine eşitse sunucu
@@ -646,9 +809,27 @@ varsayılan olarak kapalıdır; yalnızca yöneticilere açmak için
 `FAMSECUR_API_DOCS=admin` verin. Bu modda belgeyi tarayıcıda açacak yönetici
 hesabının `is_staff=True` olması gerekir (bkz. [API uç noktaları](#api-uç-noktaları)).
 
+`DEBUG` kapalıyken `REDIS_URL` de zorunludur; yoksa sunucu açılmaz (bkz.
+[Hız sınırları](#hız-sınırları)). Redis'i yalnızca `127.0.0.1`'de dinleyecek ve
+şifreyle korunacak biçimde kurun: [`deploy/redis.md`](deploy/redis.md). Sunucu
+gerçekten tek süreçle çalışıyorsa Redis yerine bilerek
+`FAMSECUR_ALLOW_LOCAL_CACHE=1` verebilirsiniz.
+
 nginx arkasında yayında ayrıca `DJANGO_NUM_PROXIES=1`, `DJANGO_SECURE_PROXY_SSL_HEADER=1` ve gerçek alan
 adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
 [SEO ve yayın](#seo-ve-yayın).
+
+**gunicorn yalnızca `127.0.0.1`'e (ya da bir Unix soketine) bağlanmalıdır**
+(`--bind 127.0.0.1:8000`). `0.0.0.0`'a bağlanırsa istemci nginx'i atlayıp
+8000 numaralı bağlantı noktasına doğrudan gelir; `DJANGO_NUM_PROXIES=1` iken
+Django `X-Forwarded-For`'daki son adrese güvendiği için istemci oraya istediği
+adresi yazar ve parola deneme koruması dâhil bütün hız sınırlarını atlatır.
+Güvenlik duvarında 8000'i dışarıya kapatmak ikinci bir önlemdir, bağlama
+adresinin yerine geçmez. Hazır systemd unit'i (bağlama adresi, ortam dosyası,
+`FAMSECUR_AUTO_UPDATE=0`, `/run/famsecur` kilit dizini ve systemd
+sertleştirmesiyle): [`deploy/famsecur.service.example`](deploy/famsecur.service.example).
+gunicorn kilit dosyasında yoktur; sanal ortama `pip install gunicorn` ile ayrıca
+kurulur.
 
 | Ortam değişkeni | Varsayılan | Ne işe yarar |
 | --- | --- | --- |
@@ -657,7 +838,8 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `DJANGO_JWT_SIGNING_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Erişim ve yenileme anahtarlarının (JWT) imza anahtarı. Aynı kurallar; ayrıca `DJANGO_SECRET_KEY`'e eşit olamaz. Değiştirilirse bütün oturumlar kapanır, herkes yeniden giriş yapar |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Virgülle ayrılmış, sitenin yanıt vereceği alan adları, ör. `famsecur.com,www.famsecur.com` |
 | `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
-| `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com` |
+| `CORS_ALLOWED_ORIGINS` | `DEBUG` açıkken `http://localhost:5173,http://127.0.0.1:5173`, kapalıyken boş | Virgülle ayrılmış, API'ye çerezle (credentials) istek atabilecek arayüz adresleri. Arayüz ile API aynı adresteyse üretimde boş kalabilir |
+| `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com`. `CORS_ALLOWED_ORIGINS` ile birlikte giriş/kayıt/yenileme/çıkış uçlarının kabul ettiği `Origin` değerlerini de belirler (sitenin kendi adresi her zaman kabul edilir) |
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
 | `DJANGO_SECURE_HSTS_SECONDS` | `3600` | HSTS süresi. Site HTTPS'te sorunsuz çalışınca kademeli artırın (ör. `86400`, sonra `31536000`) |
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |
@@ -666,6 +848,17 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `FAMSECUR_MODEL_SHA256` | (yok, `ml/model/domain_risk.sha256` okunur) | Yapay zekâ model dosyasının beklenen SHA-256 özeti; tutmazsa model yüklenmez (bkz. [Modeli yeniden eğitmek](#modeli-yeniden-eğitmek)) |
 | `FAMSECUR_SOURCE_EXTRA_HOSTS` | (boş) | Tehdit kaynaklarının indirilebileceği ek sunucular, virgülle ayrılmış alan adları (ör. `liste.ornek.org`). Varsayılan kaynakların sunucuları zaten izinlidir (bkz. [kaynak adresi güvenliği](#tehdit-kaynaklarını-otomatik-güncellemek-internet-gerekir)) |
 | `DJANGO_NUM_PROXIES` | `0` | Hız sınırında istemci adresi için önünüzdeki ters vekil sayısı. `0`: `X-Forwarded-For` yok sayılır. nginx arkasında `1`; nginx bu başlığı `$remote_addr` ile ezmelidir (bkz. [Hız sınırları](#hız-sınırları)) |
+| `REDIS_URL` | (yok; `DEBUG` kapalıyken zorunlu) | Hız sınırı sayaçlarının bütün worker'larda ortak tutulduğu Redis, ör. `redis://:sifre@127.0.0.1:6379/0` (TLS: `rediss://`, soket: `unix:///run/redis/redis.sock?db=0`). Şifre içerdiği için env dosyasının izni `600` olmalı (bkz. [`deploy/redis.md`](deploy/redis.md)) |
+| `FAMSECUR_ALLOW_LOCAL_CACHE` | `0` | `1`: `DEBUG` kapalıyken `REDIS_URL` olmadan bellek içi önbellekle açılır. Yalnızca tek süreçli kurulum için; çok worker'da sınır worker sayısıyla çarpılır |
+| `FAMSECUR_LOGIN_MAX_FAILURES` | `10` | Hesap bazlı giriş sınırı: pencere içinde aynı e-postaya izin verilen başarısız deneme sayısı (bkz. [Hız sınırları](#hız-sınırları)) |
+| `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | `15` | Hesap bazlı giriş sınırının penceresi (dakika). İkisi de pozitif tam sayı olmalı, yoksa sunucu açılmaz |
+| `FAMSECUR_SCHEDULER_LOCK` | `backend/var/famsecur-scheduler.lock` | Arka plan zamanlayıcısının kilit dosyası; uygulamaya ait bir dizinde olmalı (bkz. "Zamanlanmış görevler") |
+| `FAMSECUR_CHECK_RATE` | `60/minute` | `/api/check/` için kullanıcı başına hız sınırı (DRF biçimi: `<sayı>/<second\|minute\|hour\|day>`; geçersizse sunucu açılmaz) |
+| `FAMSECUR_MAX_DEVICES` | `50` | Aile başına en fazla cihaz |
+| `FAMSECUR_MAX_WHITELIST` | `1000` | Aile başına en fazla beyaz liste kaydı |
+| `FAMSECUR_MAX_BLOCKLIST` | `1000` | Aile başına en fazla engel listesi kaydı |
+| `FAMSECUR_SESSION_MAX_DAYS` | `30` | Oturumun mutlak ömrü (gün): şifreyle girişten bu kadar gün sonra yenileme reddedilir (bkz. [Oturum yönetimi](#oturum-yönetimi)) |
+| `DJANGO_LOG_LEVEL` | `INFO` | `config`, `shield`, `django.security` ve `famsecur.audit` logger'larının seviyesi (`django.request` her zaman `ERROR`: yakalanmayan istisnalar, yani 500'ler, traceback'iyle yazılır): `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`. Loglar standart hataya yazılır |
 
 Sunucu internete bir HTTPS vekili (`HTTPS_PROXY`) üzerinden çıkıyorsa tehdit
 kaynaklarının adını vekil çözer: adres yine bağlanmadan önce denetlenir ama
@@ -681,12 +874,20 @@ DJANGO_DEBUG=0 \
 DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
 DJANGO_JWT_SIGNING_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
 DJANGO_ALLOWED_HOSTS=famsecur.com \
+REDIS_URL=redis://127.0.0.1:6379/0 \
 python manage.py check --deploy
 ```
 
 **Zamanlanmış görevler.** Gunicorn birden fazla worker ile çalıştığında
-arka plan görevini yalnızca dosya kilidini alan tek bir süreç yürütür (kilit
-dosyası `FAMSECUR_SCHEDULER_LOCK` ile değiştirilebilir). Yine de üretimde
+arka plan görevini yalnızca dosya kilidini alan tek bir süreç yürütür. Kilit
+dosyası varsayılan olarak `backend/var/famsecur-scheduler.lock`'tur (dizin
+yoksa yalnızca sahibine açık olarak oluşturulur); `FAMSECUR_SCHEDULER_LOCK` ile
+değiştirilebilir, ör. systemd'nin `RuntimeDirectory=famsecur` ile açtığı
+`/run/famsecur/scheduler.lock`. Kilit herkesin yazabildiği `/tmp`'de tutulmaz:
+orada sunucudaki başka bir kullanıcı dosyayı önceden açıp kilidi tutarak liste
+güncellemesini ve saklama süresi dolan olayların silinmesini durdurabilirdi.
+Ortam değişkeniyle verilen dizin yoksa görevler o süreçte çalışmaz ve
+`shield.scheduler` logger'ına anlaşılır bir ERROR yazılır. Yine de üretimde
 önerilen yol, worker'larda zamanlayıcıyı `FAMSECUR_AUTO_UPDATE=0` ile kapatıp
 görevi işletim sisteminin zamanlayıcısına vermektir. `refresh_sources` komutu
 kaynakları yeniledikten sonra saklama süresi dolan engel olaylarını da siler,
@@ -816,11 +1017,57 @@ API ayrı bir alan adındaysa (`VITE_API_URL`) o adresi `$famsecur_api_origin` i
 Yayından sonra Google Search Console'da alan adı mülkünü doğrulayın, `https://<alan-adı>/sitemap.xml`
 adresini gönderin ve ana sayfayı URL denetimi aracıyla kontrol edin.
 
+## CI ve güvenlik taramaları
+
+Her `main` push'unda, her pull request'te ve elle (**Actions → CI → Run workflow**)
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) çalışır. Aynı dalda yeni bir
+commit gelince eski çalışma iptal edilir. İş akışının belirteci yalnızca okuma
+yetkisiyle çalışır; SARIF yükleyen iki iş ayrıca `security-events: write` alır.
+Üçüncü taraf action'lar tam commit SHA'sına, testlerdeki Redis servis imajı
+digest'ine sabitlenmiştir (`redis:7.4.12-alpine@sha256:...`; Dependabot servis
+imajlarını güncellemediği için yeni sürümde elle güncellenir).
+
+| İş | Ne denetler | Ne zaman kırmızı olur |
+| --- | --- | --- |
+| `backend-test` (Python 3.11, 3.13) | `python manage.py test tests` (Redis servisiyle; Redis entegrasyon testi burada koşar), eksik migration (`makemigrations --check --dry-run`), üretim ayarları (`check --deploy --fail-level WARNING`, anahtarlar iş içinde rastgele üretilir) | Test hatası, eksik migration ya da herhangi bir deploy uyarısı |
+| `backend-audit` | `pip-audit --require-hashes --disable-pip -r backend/requirements.txt`: kilit dosyasındaki sabit sürümlerde bilinen açıklar | Herhangi bir bulgu |
+| `frontend` (Node 20, 22) | `npm ci`, `npm run build` (prerender dâhil), CSP hash kontrolü, `npm audit --audit-level=high` | Build/CSP hatası ya da high/critical açık |
+| `secrets` | gitleaks 8.30.1 ile **tüm git geçmişinde** gizli bilgi (ikili dosya checksum'la doğrulanır) | Allowlist dışında bir bulgu |
+| `trivy` | Dosya sisteminde bağımlılık açığı, gizli bilgi ve yanlış yapılandırma (HIGH/CRITICAL, düzeltmesi olanlar); SARIF Security sekmesine yüklenir | HIGH/CRITICAL bulgu |
+| `semgrep` | `p/django`, `p/python`, `p/react`, `p/javascript`, `p/secrets` kural setleriyle statik analiz (hesapsız, ölçüm kapalı); SARIF Security sekmesine yüklenir | Herhangi bir bulgu (`--error`) |
+
+Bağımlılıklar [`.github/dependabot.yml`](.github/dependabot.yml) ile haftalık
+güncellenir (pip, npm, GitHub Actions; minor/patch güncellemeleri ekosistem
+başına tek PR). Açık bildirimi: [`SECURITY.md`](SECURITY.md).
+
+**Bir bulgu çıkınca.** Önce gerçek mi diye bakın; işin logunda kural kimliği,
+dosya ve satır yazar, trivy ve semgrep bulguları **Security → Code scanning**
+altında da görünür.
+
+1. **Gerçek açıksa** düzeltin: bağımlılıksa sürümü yükseltin (`npm install paket@sürüm`,
+   `requirements.in`'de alt sınır ve kilidi yeniden üretme, bkz. [Bağımlılık kilidi](#bağımlılık-kilidi)), koddaysa kodu düzeltip test ekleyin. Gizli
+   bilgi sızdıysa önce anahtarı iptal edip yenisini üretin; geçmişten silmek
+   tek başına yetmez.
+2. **Yanlış pozitifse** yalnızca o bulguyu, gerekçesiyle bastırın (aşağıdaki
+   tablo). Bir aracı kapatmak, işe `continue-on-error` eklemek ya da bir kuralı
+   tümden devre dışı bırakmak yasaktır.
+3. **Düzeltmesi henüz yoksa ve risk kabul ediliyorsa** (ör. kullanılmayan bir
+   kod yolundaki bağımlılık açığı) son geçerlilik tarihiyle bastırın; tarih
+   geçince iş yeniden kırmızı olur ve karar tekrar gözden geçirilir.
+
+| Araç | Nerede bastırılır | Biçim |
+| --- | --- | --- |
+| gitleaks | [`.gitleaks.toml`](.gitleaks.toml) | `[[allowlists]]`: `targetRules`, dosya yolu **ve** değerin kendisi (ikisi birden) ile, yanında neden güvenli olduğu. Varsayılan kurallar `useDefault = true` ile açık kalır |
+| semgrep | İlgili satırın sonunda | `# nosemgrep: <kural-id>` (JS'te `// nosemgrep: <kural-id>`) ve gerekçe yorumu. [`.semgrepignore`](.semgrepignore) yalnızca veri/çıktı klasörleri içindir |
+| trivy | `.trivyignore` (bugün gerek yok, dosya yok) | Her satırda bulgu kimliği, `exp:YYYY-AA-GG` ve bir üstteki yorum satırında gerekçe |
+| pip-audit | Bastırılmaz | Sürümü yükseltin; düzeltme yoksa `pip-audit --ignore-vuln <ID>` iş akışına gerekçesiyle eklenir |
+| npm audit | Bastırılmaz | Sürümü yükseltin (`npm audit fix`, gerekirse `overrides`) |
+
 ## Proje yapısı
 
 ```
 backend/
-  config/      ayarlar, URL'ler, ortak hata biçimi, API şeması
+  config/      ayarlar, URL'ler, ortak hata biçimi, API şeması, Redis hatasına dayanıklı hız sınırı (throttling.py)
   accounts/    kullanıcı modeli, kayıt/giriş/çıkış, rol izinleri, kullanıcı yönetimi
   shield/      aile, politika, cihaz, beyaz/engel listesi, olay, tehdit kaynağı, onay, günlük özet, karar motoru
     default_sources.py   varsayılan yetişkin içerik ve kumar listeleri
@@ -831,7 +1078,7 @@ backend/
     feeds/               resmî kumar havuzunun depodaki yedek kopyası
   content/     SSS, iletişim talepleri, seed_demo ve seed_families komutları
   ml/          yapay zekâ risk modeli: eğitim betiği, ortak ön işleme ve kayıtlı model
-  tests/       135 test: test_api, test_security, test_packages, test_production, test_gambling_sources, test_adult_sources
+  tests/       152 test: test_api, test_security, test_packages, test_production, test_cache, test_gambling_sources, test_adult_sources
 frontend/
   src/api.js            REST istemcisi (bellekte erişim anahtarı, çerezle yenileme, hata yönetimi)
   src/auth.jsx          oturum durumu
@@ -846,5 +1093,11 @@ frontend/
   scripts/check-csp-hash.mjs  satır içi JSON-LD'nin dist/csp-script-hash.txt ile eşleştiğini doğrular
 deploy/
   nginx.conf.example    HTTPS, ters vekil başlıkları, güvenlik başlıkları ve CSP içeren nginx örneği
+  redis.md              hız sınırı için Redis kurulumu: yalnızca 127.0.0.1, şifre/ACL, env dosyası izinleri
 .github/CODEOWNERS      backend/ml/model/ (yapay zekâ modeli ve özeti) değişiklikleri için depo sahibinin onayı
+.github/workflows/ci.yml  testler, build ve güvenlik taramaları (bkz. CI ve güvenlik taramaları)
+.github/dependabot.yml  haftalık bağımlılık güncellemeleri
+.gitleaks.toml          gitleaks ayarı ve depoda bilerek duran değerlerin dar istisnaları
+.semgrepignore          semgrep'in taramadığı veri/çıktı klasörleri
+SECURITY.md             güvenlik açığı bildirme
 ```

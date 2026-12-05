@@ -1,0 +1,9 @@
+# Semgrep'in taramadığı yollar: yalnızca veri ve build çıktısı klasörleri. Kod yolu buraya eklemeyin;
+# bilinen yanlış pozitifler ilgili satırda "# nosemgrep: <kural-id>" ve gerekçesiyle bastırılır.
+# Bu dosya varken Semgrep'in varsayılan dışlama listesi kullanılmaz; aşağıdakiler onun yerine geçer.
+:include .gitignore
+backend/ml/model/
+backend/shield/feeds/
+node_modules/
+frontend/node_modules/
+frontend/dist/
