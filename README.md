@@ -188,6 +188,19 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 - **Şifre değiştirilince** kullanıcının bütün yenileme anahtarları kara listeye
   alınır; diğer cihazlar en geç 30 dakika içinde (erişim anahtarı dolunca)
   oturumdan düşer. Şifreyi değiştiren oturuma yeni anahtar verilir.
+- **API yalnızca JSON gövde kabul eder** (`DEFAULT_PARSER_CLASSES`). Form
+  (`application/x-www-form-urlencoded`) ve `multipart` gövdeler 415 döner:
+  bu türler CORS ön-uçuşu gerektirmediği için başka bir sitedeki görünmez bir
+  form, ziyaretçiyi saldırganın hesabına giriş yaptırabiliyordu (giriş CSRF'si).
+- **Çerez yazan ve okuyan uçlar** (`register`, `login`, `refresh`, `logout`)
+  ayrıca `Origin` başlığını denetler (`accounts.permissions.TrustedOrigin`):
+  başlık varsa yalnızca sitenin kendi adresi, `CORS_ALLOWED_ORIGINS` ve
+  `CSRF_TRUSTED_ORIGINS` kabul edilir; `null` dâhil diğerleri 403 alır. Başlık
+  yoksa (curl, Postman, ev ajanı) istek geçer. Arayüz API'den farklı bir
+  adresteyse o adresi `CORS_ALLOWED_ORIGINS`'e yazın.
+- **Gezinilebilir API** (DRF'nin HTML form arayüzü) yalnızca `DEBUG` açıkken
+  vardır; üretimde API yalnızca JSON döndürür. API belgesi (`/api/docs/`)
+  bundan etkilenmez.
 - Tarayıcı dışı istemciler (curl, Postman) yenileme ve çıkış isteklerinde
   anahtarı gövdede `{"refresh": "..."}` olarak da gönderebilir; anahtarı
   `Set-Cookie` başlığından alırlar.
@@ -707,7 +720,7 @@ adıyla `DJANGO_ALLOWED_HOSTS` gerekir; hazır ayar ve açıklaması: [`deploy/n
 | `DJANGO_JWT_SIGNING_KEY` | (yok; `DEBUG` kapalıyken zorunlu) | Erişim ve yenileme anahtarlarının (JWT) imza anahtarı. Aynı kurallar; ayrıca `DJANGO_SECRET_KEY`'e eşit olamaz. Değiştirilirse bütün oturumlar kapanır, herkes yeniden giriş yapar |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | Virgülle ayrılmış, sitenin yanıt vereceği alan adları, ör. `famsecur.com,www.famsecur.com` |
 | `DATABASE_URL` | (yok, SQLite) | PostgreSQL bağlantısı, ör. `postgres://kullanici:sifre@sunucu:5432/famsecur` |
-| `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com` |
+| `CSRF_TRUSTED_ORIGINS` | (boş) | Virgülle ayrılmış güvenilir kaynaklar, ör. `https://famsecur.com`. `CORS_ALLOWED_ORIGINS` ile birlikte giriş/kayıt/yenileme/çıkış uçlarının kabul ettiği `Origin` değerlerini de belirler (sitenin kendi adresi her zaman kabul edilir) |
 | `DJANGO_SECURE_SSL_REDIRECT` | `1` | HTTP isteklerini HTTPS'e yönlendirir |
 | `DJANGO_SECURE_HSTS_SECONDS` | `3600` | HSTS süresi. Site HTTPS'te sorunsuz çalışınca kademeli artırın (ör. `86400`, sonra `31536000`) |
 | `DJANGO_SECURE_HSTS_PRELOAD` | `0` | Tarayıcıların HSTS ön yükleme listesine girmek için `1` (en az 1 yıllık HSTS ister; geri alması zordur) |

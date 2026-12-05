@@ -128,7 +128,8 @@ class ApiDocsAccessTests(APITestCase):
     def admin_site_login(self, email):
         """Gerçek /django-admin/ giriş formunu kullanır (force_login değil)."""
         return self.client.post("/django-admin/login/?next=/api/docs/",
-                                {"username": email, "password": "Guclu.Sifre123", "next": "/api/docs/"})
+                                {"username": email, "password": "Guclu.Sifre123", "next": "/api/docs/"},
+                                format="multipart")  # Django admin formu; API istemcisinin varsayılanı JSON
 
     @override_settings(FAMSECUR_API_DOCS="admin")
     def test_admin_mode_with_real_django_admin_login(self):

@@ -245,6 +245,14 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 20,
     "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Yalnızca JSON gövde kabul edilir (projede dosya yükleme yok). Form ve multipart gövdeler CORS ön-uçuşu
+    # gerektirmediği için karşı siteden gönderilebiliyordu (giriş CSRF'si, FS-002); artık 415 döner.
+    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    # Gezinilebilir API (HTML form arayüzü) yalnızca geliştirmede; üretimde uçların alanlarını ve metotlarını
+    # sergilemesin, CSP'siz HTML ve csrftoken çerezi üretmesin (FS-010). API belgesi kendi renderer'larını kullanır.
+    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"]
+    + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
+    "TEST_REQUEST_DEFAULT_FORMAT": "json",
     # Redis hatasında istek 500 yerine sınırlanmadan geçer ve ERROR logu yazılır; Redis düşükken hız
     # sınırı (parola denemesi koruması dâhil) çalışmaz. Gerekçe ve izleme: config/throttling.py, README.
     "DEFAULT_THROTTLE_CLASSES": ["config.throttling.FailOpenScopedRateThrottle"],

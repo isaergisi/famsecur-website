@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_view, inline_serializer
-from rest_framework import generics, permissions, serializers, status, viewsets
+from rest_framework import generics, serializers, status, viewsets
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,7 +14,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from config.schema import AUTH_ERRORS, E400, E401, E404, E429
 
 from .models import User
-from .permissions import IsAdminRole
+from .permissions import IsAdminRole, TrustedOrigin
 from .serializers import (
     AdminUserSerializer,
     ChangePasswordSerializer,
@@ -97,7 +97,7 @@ class RegisterView(generics.CreateAPIView):
     """POST /api/auth/register/ — yeni ebeveyn hesabı açar ve oturum anahtarlarını döndürür."""
 
     serializer_class = RegisterSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [TrustedOrigin]
     throttle_scope = "auth"
 
     def create(self, request, *args, **kwargs):
@@ -122,6 +122,7 @@ class RegisterView(generics.CreateAPIView):
 )
 class LoginView(TokenObtainPairView):
     serializer_class = LoginSerializer
+    permission_classes = [TrustedOrigin]
     throttle_scope = "auth"
 
     def post(self, request, *args, **kwargs):
@@ -143,7 +144,7 @@ class LoginView(TokenObtainPairView):
     responses={200: inline_serializer("YenilemeYaniti", {"access": serializers.CharField()}), 401: E401},
 )
 class RefreshView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [TrustedOrigin]
     authentication_classes = []
 
     def post(self, request):
@@ -169,7 +170,7 @@ class RefreshView(APIView):
     responses={204: None, 400: E400},
 )
 class LogoutView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [TrustedOrigin]
     authentication_classes = []
 
     def post(self, request):
