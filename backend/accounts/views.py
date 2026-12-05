@@ -123,7 +123,8 @@ class RegisterView(generics.CreateAPIView):
 
     serializer_class = RegisterSerializer
     permission_classes = [TrustedOrigin]
-    throttle_scope = "auth"
+    # Girişten daha sıkı (FS-003): "bu e-posta zaten var" yanıtıyla toplu hesap taraması yavaşlasın.
+    throttle_scope = "register"
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)

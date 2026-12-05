@@ -435,3 +435,28 @@ class ResourceLimitTests(BaseAPITest):
                 self.assertEqual(codes, [201] * limit + [400])
         response = self.client.post("/api/blocklist/", {"domain": "baska.com"}, format="json")
         self.assertIn("en fazla 2 kayıt", response.data["detail"])
+
+
+class RegisterEnumerationTests(BaseAPITest):
+    """FS-003: kayıt uç noktası sıkı sınırlı olmalı ve "zaten var" mesajı Türkçe olmalı. Mesaj hesabın varlığını
+    söylemeye devam eder (e-posta doğrulamalı akış yok); bu kalan risk README'de yazılıdır."""
+
+    def test_duplicate_email_message_is_turkish(self):
+        self.register()
+        response = self.register()
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["errors"]["email"], ["Bu e-posta adresiyle zaten bir hesap var."])
+        self.assertNotIn("user", str(response.data))
+
+    def test_register_is_limited_to_five_per_hour(self):
+        codes = [self.register(email=f"veli{i}@example.com").status_code for i in range(6)]
+        self.assertEqual(codes[:5], [status.HTTP_201_CREATED] * 5)
+        self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)
+        # Kimlik FS-001'deki gibi IPv6'da /64: aynı ağdaki başka adres de sınıra takılır.
+        self.client.cookies.clear()
+        from django.core.cache import cache
+
+        cache.clear()
+        codes = [self.register(email=f"v6-{i}@example.com", REMOTE_ADDR=f"2001:db8::{i + 1}").status_code
+                 for i in range(6)]
+        self.assertEqual(codes[5], status.HTTP_429_TOO_MANY_REQUESTS)

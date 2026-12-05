@@ -240,7 +240,8 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 
 | Uç nokta | Kapsam (`DEFAULT_THROTTLE_RATES`) | Sınır |
 | --- | --- | --- |
-| `/api/auth/register/`, `/api/auth/login/` | `auth` | 20/dk |
+| `/api/auth/login/` | `auth` | 20/dk |
+| `/api/auth/register/` | `register` | 5/saat |
 | `/api/auth/login/` (aynı e-postaya başarısız deneme) | hesap bazlı, `FAMSECUR_LOGIN_MAX_FAILURES` / `FAMSECUR_LOGIN_FAILURE_WINDOW_MINUTES` | 10 / 15 dk |
 | `/api/auth/change-password/` | `password_change` (kullanıcı başına) | 5/saat |
 | `/api/check/` | `check` (kullanıcı başına, `FAMSECUR_CHECK_RATE`) | 60/dk |
@@ -251,6 +252,16 @@ aileye ait), 405 (desteklenmeyen metot), 409 (kayıt mevcut verilerle
 | `/api/threat-sources/summary/` | `threat_summary` | 30/dk |
 
 Sınır aşılınca 429 ve Türkçe mesaj döner.
+
+**Kayıtta hesap varlığı (kalan risk).** Giriş uç noktası bir e-postanın kayıtlı
+olup olmadığını sızdırmaz (aynı mesaj, aynı süre). Kayıt uç noktası ise var olan
+bir e-posta için "Bu e-posta adresiyle zaten bir hesap var." der; bu, adresin bir
+ebeveyn kontrol hizmetine kayıtlı olduğunu (dolayısıyla evde çocuk olduğunu)
+gösterir. E-posta doğrulaması olmadığı için bu bilinçli olarak kabul edilmiş bir
+risktir; etkisi IP (IPv6'da /64) başına saatte 5 kayıt denemesiyle sınırlanır.
+Kalıcı çözüm e-posta doğrulamalı kayıttır: her durumda "doğrulama e-postası
+gönderdik" yanıtı verilir, adres zaten kayıtlıysa sahibine "zaten hesabınız var"
+e-postası gider.
 
 **Aile başına kayıt sınırları.** Bir ailede en fazla 50 cihaz
 (`FAMSECUR_MAX_DEVICES`), 1.000 beyaz liste (`FAMSECUR_MAX_WHITELIST`) ve 1.000

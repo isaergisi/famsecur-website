@@ -32,7 +32,9 @@ class User(AbstractUser):
         ADMIN = "admin", "Yönetici"
 
     username = None
-    email = models.EmailField("e-posta", unique=True)
+    email = models.EmailField(
+        "e-posta", unique=True, error_messages={"unique": "Bu e-posta adresiyle zaten bir hesap var."}
+    )
     role = models.CharField(max_length=10, choices=Role.choices, default=Role.PARENT)
     # JWT'lere claim olarak konur (accounts.tokens). Artınca verilmiş bütün anahtarlar geçersiz olur.
     token_version = models.PositiveIntegerField(default=0, editable=False)

@@ -288,6 +288,7 @@ REST_FRAMEWORK = {
         "public_analyze": "30/minute",
         "contact": "5/hour",
         "auth": "20/minute",
+        "register": "5/hour",
         "password_change": "5/hour",
         "blocked_domains": "60/minute",
         "admin_blocked_domains": "120/minute",
