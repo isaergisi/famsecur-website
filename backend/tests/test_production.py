@@ -307,7 +307,7 @@ class JwtSigningKeyTests(APITestCase):
         self.assertEqual(token_backend.signing_key, settings.SIMPLE_JWT["SIGNING_KEY"])
 
     def test_admin_token_forged_with_secret_key_is_rejected(self):
-        payload = jwt.decode(self.access_token(), options={"verify_signature": False})  # nosemgrep: unverified-jwt-decode (test: sahte anahtar denemesi için içerik okunuyor)
+        payload = token_backend.decode(self.access_token())  # Gerçek imzayla doğrulanmış içerik
         payload["user_id"] = str(self.admin.pk)
         forged = jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
         self.assertEqual(self.me(forged).status_code, 401)
